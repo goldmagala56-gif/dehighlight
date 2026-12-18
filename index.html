@@ -164,17 +164,26 @@ function applyAuto(x,y){run(()=>{
   for(let yy=0;yy<H;yy++)for(let xx=0;xx<W;xx++)if(m[yy*W+xx])
     for(let j=-1;j<=1;j++){const y2=yy+j;if(y2<0||y2>=H)continue;for(let i=-1;i<=1;i++){const x2=xx+i;if(x2>=0&&x2<W&&!m2[y2*W+x2]){m2[y2*W+x2]=1;cnt++}}}
   if(cnt<30)return 'No highlight found there. Tap the coloured area, or widen the colour range.';
-  snap();const f=sd.map(c=>clamp(c/255,.25,1));
-  for(let i=0;i<n;i++)if(m2[i]){const k=i*4;d[k]=Math.min(255,d[k]/f[0]);d[k+1]=Math.min(255,d[k+1]/f[1]);d[k+2]=Math.min(255,d[k+2]/f[2])}
-  commit();return 'Highlight removed. Not quite right? Undo and change the colour range.';
+  // Reveal: per channel, stretch so the highlight colour becomes white and the darkest pixels under it become the text
+  const hh=[new Uint32Array(256),new Uint32Array(256),new Uint32Array(256)],lo=[0,0,0],live=[0,0,0];let mc=0,diff=0;
+  for(let i=0;i<n;i++)if(m[i]){const k=i*4;mc++;for(let c=0;c<3;c++)hh[c][d[k+c]]++;
+    if(Math.abs(d[k]-sd[0])+Math.abs(d[k+1]-sd[1])+Math.abs(d[k+2]-sd[2])>40)diff++}
+  for(let c=0;c<3;c++){let a=0,l=0;const t=mc*.01;for(let v=0;v<256;v++){a+=hh[c][v];if(a>=t){l=v;break}}lo[c]=l;live[c]=sd[c]-l>=30?1:0}
+  const nl=live[0]+live[1]+live[2];
+  if(!nl)return 'This highlight is a solid colour, so whatever is under it cannot be recovered from the image.';
+  snap();
+  for(let i=0;i<n;i++)if(m2[i]){const k=i*4,o=[0,0,0];let s=0;
+    for(let c=0;c<3;c++)if(live[c]){o[c]=clamp((d[k+c]-lo[c])/(sd[c]-lo[c])*255,0,255);s+=o[c]}
+    const av=s/nl;for(let c=0;c<3;c++)d[k+c]=live[c]?o[c]:av}
+  commit();return diff/mc<.002?'Highlight removed. There was no hidden detail under it.':'Highlight removed and the detail under it brought out.';
 })}
 
 /* ---------- Paint erase ---------- */
-function applyPaint(){run(()=>{
+function applyPaint(pts){run(()=>{
   const br=+$('br').value,mc=document.createElement('canvas');mc.width=W;mc.height=H;
   const c=mc.getContext('2d');c.strokeStyle='#fff';c.lineWidth=br;c.lineCap=c.lineJoin='round';
-  c.beginPath();c.moveTo(stroke[0][0],stroke[0][1]);for(const p of stroke)c.lineTo(p[0],p[1]);c.stroke();
-  let x0=W,y0=H,x1=0,y1=0;for(const p of stroke){x0=Math.min(x0,p[0]);y0=Math.min(y0,p[1]);x1=Math.max(x1,p[0]);y1=Math.max(y1,p[1])}
+  c.beginPath();c.moveTo(pts[0][0],pts[0][1]);for(const p of pts)c.lineTo(p[0],p[1]);c.stroke();
+  let x0=W,y0=H,x1=0,y1=0;for(const p of pts){x0=Math.min(x0,p[0]);y0=Math.min(y0,p[1]);x1=Math.max(x1,p[0]);y1=Math.max(y1,p[1])}
   const pad=Math.ceil(br/2)+2;x0=clamp(Math.floor(x0-pad),0,W-1);y0=clamp(Math.floor(y0-pad),0,H-1);x1=clamp(Math.ceil(x1+pad),0,W-1);y1=clamp(Math.ceil(y1+pad),0,H-1);
   const a=c.getImageData(0,0,W,H).data,un=new Uint8Array(W*H);let rem=[];
   for(let y=y0;y<=y1;y++)for(let x=x0;x<=x1;x++){const i=y*W+x;if(a[i*4+3]>100){un[i]=1;rem.push(i)}}
@@ -223,7 +232,7 @@ function endPtr(e){
   if(e.pointerType==='touch')ring.style.display='none';
   if(ptrs.size===0){
     const ok=e.type==='pointerup';
-    if(stroke&&stroke.length&&ok)applyPaint();
+    if(stroke&&stroke.length&&ok)applyPaint(stroke.slice());
     else if(tapOK&&mode==='auto'&&!p.pan&&ok){const[x,y]=toImg(e.clientX,e.clientY);applyAuto(x,y)}
     stroke=null;tapOK=false;render();
   }

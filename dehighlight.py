@@ -29,7 +29,9 @@ from PIL import Image, ImageTk
 
 
 def remove_highlight(img, seed_bgr, hue_tol):
-    """Undo a marker-style (multiply) highlight of the sampled colour."""
+    """Reveal what is under a highlight: per channel, stretch so the highlight colour
+    becomes white and the darkest pixels under it become the text. Returns img unchanged
+    when nothing can be recovered (e.g. a solid, opaque highlight)."""
     hsv = cv2.cvtColor(img, cv2.COLOR_BGR2HSV)
     seed_hsv = cv2.cvtColor(np.uint8([[seed_bgr]]), cv2.COLOR_BGR2HSV)[0, 0]
     sh, ss = int(seed_hsv[0]), int(seed_hsv[1])
@@ -37,13 +39,29 @@ def remove_highlight(img, seed_bgr, hue_tol):
     h = hsv[:, :, 0].astype(int)
     dh = np.abs(h - sh)
     dh = np.minimum(dh, 180 - dh)
-    mask = (dh <= hue_tol) & (hsv[:, :, 1] >= max(25, int(ss * 0.35))) & (hsv[:, :, 2] > 40)
-    mask = cv2.dilate(mask.astype(np.uint8), np.ones((3, 3), np.uint8)).astype(bool)
+    core = (dh <= hue_tol) & (hsv[:, :, 1] >= max(25, int(ss * 0.35))) & (hsv[:, :, 2] > 40)
+    if core.sum() < 30:
+        return img
+    mask = cv2.dilate(core.astype(np.uint8), np.ones((3, 3), np.uint8)).astype(bool)
 
-    factor = np.clip(np.array(seed_bgr, dtype=np.float32) / 255.0, 0.25, 1.0)
-    out = img.astype(np.float32)
-    out[mask] = out[mask] / factor
-    return np.clip(out, 0, 255).astype(np.uint8)
+    seed = np.array(seed_bgr, dtype=np.float32)
+    lo = np.percentile(img[core].astype(np.float32), 1, axis=0)
+    live = (seed - lo) >= 30
+    if not live.any():
+        return img
+
+    px = img[mask].astype(np.float32)
+    res = np.zeros_like(px)
+    for c in range(3):
+        if live[c]:
+            res[:, c] = np.clip((px[:, c] - lo[c]) / (seed[c] - lo[c]) * 255, 0, 255)
+    avg = res[:, live].mean(axis=1)
+    for c in range(3):
+        if not live[c]:
+            res[:, c] = avg
+    out = img.copy()
+    out[mask] = res.astype(np.uint8)
+    return out
 
 
 class App:
@@ -263,8 +281,12 @@ class App:
             patch = self.img[max(y - 2, 0):y + 3, max(x - 2, 0):x + 3].reshape(-1, 3)
             seed = np.median(patch, axis=0).astype(np.uint8)
             self.last_seed = seed.copy()
+            new = remove_highlight(self.img, seed, self.tol.get())
+            if np.array_equal(new, self.img):
+                self.status.config(text="Nothing recoverable there (a solid highlight hides its content for good).")
+                return
             self.push()
-            self.img = remove_highlight(self.img, seed, self.tol.get())
+            self.img = new
             self.redraw()
         else:
             self.stroke = [self.to_img(e.x, e.y)]
