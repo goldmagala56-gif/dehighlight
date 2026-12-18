@@ -37,7 +37,9 @@ button:disabled{opacity:.4;cursor:default}
 #toast.show{opacity:1;transform:translate(-50%,0)}
 #adjp{display:flex;flex-direction:column;gap:6px;max-height:36vh;overflow:auto}
 #adjrows{display:flex;flex-direction:column;gap:2px}
-.ag{display:grid;grid-template-columns:96px 1fr;gap:8px;align-items:center;font-size:13px}
+.ag{display:grid;grid-template-columns:96px 1fr 34px;gap:8px;align-items:center;font-size:13px}
+.ag b{font-weight:400;color:var(--mut);text-align:right}.ag span{cursor:pointer}
+summary{padding:6px 0;font-weight:600;cursor:pointer}
 .chk{display:flex;align-items:center;gap:6px;font-size:13px}
 </style>
 </head>
@@ -90,7 +92,7 @@ function ui(){
   $('empty').hidden=!!cur;
   $('mauto').classList.toggle('on',mode==='auto');$('mpaint').classList.toggle('on',mode==='paint');
   $('slauto').hidden=mode==='paint';$('slpaint').hidden=mode!=='paint';$('adjp').hidden=mode!=='adj';$('madj').classList.toggle('on',mode==='adj');
-  $('hint').textContent=mode==='auto'?'Tap the highlighted area. Pinch to zoom, drag with two fingers to move.':mode==='paint'?'Draw over what you want to remove. Pinch to zoom, two fingers to move.':'Try Auto reveal, then fine-tune the sliders and press Apply.';
+  $('hint').textContent=mode==='auto'?'Tap the highlighted area. Pinch to zoom, drag with two fingers to move.':mode==='paint'?'Draw over what you want to remove. Pinch to zoom, two fingers to move.':'Tick Highlight colour only and tap the highlight, press Auto reveal, fine-tune, then Apply. Tap a slider name to reset it.';
 }
 function run(fn){toast('Working…',0);setTimeout(()=>{let m;try{m=fn()}catch(e){console.error(e);m='Something went wrong. Try Undo.'}toast(m||'Done')},30)}
 function setMode(m){const was=mode;mode=m;if(m!=='adj')persist();ui();$('ring').style.display='none';if(was==='adj'&&m!=='adj'){adjMask=null;zero();if(cur){wc.getContext('2d').putImageData(cur,0,0);render()}}if(m==='adj')preview()}
@@ -122,7 +124,7 @@ function loadFile(f){
     W=Math.round(im.naturalWidth*s);H=Math.round(im.naturalHeight*s);oc.width=wc.width=W;oc.height=wc.height=H;
     const c=oc.getContext('2d');c.drawImage(im,0,0,W,H);cur=c.getImageData(0,0,W,H);
     origData=new ImageData(new Uint8ClampedArray(cur.data),W,H);wc.getContext('2d').putImageData(cur,0,0);
-    name=(f.name||'image').replace(/\.[^.]+$/,'');hist=[];fwd=[];dirty=false;URL.revokeObjectURL(im.src);fit();ui();
+    name=(f.name||'image').replace(/\.[^.]+$/,'');hist=[];fwd=[];dirty=false;det=null;adjMask=null;URL.revokeObjectURL(im.src);fit();ui();
     toast(mode==='auto'?'Tap a highlighted area to remove it':'Paint over what you want to remove');
   };
   im.onerror=()=>toast('Could not open that image.');
@@ -148,7 +150,7 @@ $('save').onclick=()=>{
 /* ---------- history ---------- */
 const copy=d=>new ImageData(new Uint8ClampedArray(d.data),W,H);
 function snap(){hist.push(copy(cur));if(hist.length>8)hist.shift();fwd=[]}
-function commit(){wc.getContext('2d').putImageData(cur,0,0);dirty=true;render();ui();if(mode==='adj')preview()}
+function commit(){det=null;wc.getContext('2d').putImageData(cur,0,0);dirty=true;render();ui();if(mode==='adj')preview()}
 $('undo').onclick=()=>{if(!hist.length)return;fwd.push(copy(cur));cur=hist.pop();commit()};
 $('redo').onclick=()=>{if(!fwd.length)return;hist.push(copy(cur));cur=fwd.pop();commit()};
 $('reset').onclick=()=>{if(!cur)return;snap();cur=copy(origData);commit();toast('Back to the original. Undo brings your edits back.')};
@@ -192,20 +194,49 @@ function applyAuto(x,y){run(()=>{
   commit();return diff/mc<.002?'Highlight removed. There was no hidden detail under it.':'Highlight removed and the detail under it brought out. For more, use Adjust.';
 })}
 
-/* ---------- Adjust (saturation, contrast, brightness, shadows, highlights, levels) ---------- */
-const AS=[['sat','Saturation'],['ct','Contrast'],['br','Brightness'],['sh','Shadows'],['hl','Highlights'],['bp','Black point'],['wp','White point']];
-$('adjrows').innerHTML=AS.map(([id,l])=>`<label class="ag"><span>${l}</span><input type="range" id="a_${id}" min="${id==='bp'||id==='wp'?0:-100}" max="100" value="0"></label>`).join('');
-AS.forEach(([id])=>$('a_'+id).oninput=schedule);
-let pv=null,adjMask=null,raf=0;
+/* ---------- Adjust: iPhone-style controls + Photoshop-style channel mix ---------- */
+const AS=[['ex','Exposure',-100,100,0,'Light'],['brl','Brilliance',-100,100,0,'Light'],['hl','Highlights',-100,100,0,'Light'],['sh','Shadows',-100,100,0,'Light'],
+ ['bt','Brightness',-100,100,0,'Light'],['ct','Contrast',-100,100,0,'Light'],['bp','Black point',0,100,0,'Light'],['wp','White point',0,100,0,'Light'],['md','Midtones',-100,100,0,'Light'],
+ ['sat','Saturation',-100,100,0,'Colour'],['vib','Vibrance',-100,100,0,'Colour'],['wm','Warmth',-100,100,0,'Colour'],['tn','Tint',-100,100,0,'Colour'],
+ ['sp','Sharpness',-100,100,0,'Detail'],['df','Definition',-100,100,0,'Detail'],
+ ['wr','Red',0,100,30,'Black & white mix'],['wg','Green',0,100,59,'Black & white mix'],['wb','Blue',0,100,11,'Black & white mix']];
+$('adjrows').innerHTML=[...new Set(AS.map(a=>a[5]))].map((g,i)=>`<details${i?'':' open'}><summary>${g}</summary>`+
+  (g[0]==='B'?'<label class="chk"><input type="checkbox" id="a_mono"> Use the mix (drops the highlight colour)</label>':'')+
+  AS.filter(a=>a[5]===g).map(([id,l,mn,mx,df])=>`<div class="ag"><span data-r="${id}" title="Tap to reset">${l}</span><input type="range" id="a_${id}" min="${mn}" max="${mx}" value="${df}"><b id="v_${id}">${df}</b></div>`).join('')+`</details>`).join('');
+function syncV(){AS.forEach(([id])=>$('v_'+id).textContent=$('a_'+id).value)}
+AS.forEach(([id,,,,df])=>{$('a_'+id).oninput=()=>{syncV();schedule()};document.querySelector(`[data-r="${id}"]`).onclick=()=>{$('a_'+id).value=df;syncV();schedule()}});
+$('a_mono').onchange=schedule;
+let det=null,pv=null,adjMask=null,raf=0;
 function schedule(){cancelAnimationFrame(raf);raf=requestAnimationFrame(preview)}
-function zero(){AS.forEach(([id])=>$('a_'+id).value=0)}
+function zero(){AS.forEach(([id,,,,df])=>$('a_'+id).value=df);$('a_mono').checked=false;syncV()}
+function hblur(s,d,w,h,r){for(let y=0;y<h;y++){const o=y*w;let a=0;for(let i=-r;i<=r;i++)a+=s[o+clamp(i,0,w-1)];for(let x=0;x<w;x++){d[o+x]=a/(2*r+1);a+=s[o+Math.min(x+r+1,w-1)]-s[o+Math.max(x-r,0)]}}}
+function vblur(s,d,w,h,r){for(let x=0;x<w;x++){let a=0;for(let i=-r;i<=r;i++)a+=s[clamp(i,0,h-1)*w+x];for(let y=0;y<h;y++){d[y*w+x]=a/(2*r+1);a+=s[Math.min(y+r+1,h-1)*w+x]-s[Math.max(y-r,0)*w+x]}}}
+function blur(s,r){const t=new Float32Array(s.length),o=new Float32Array(s.length);hblur(s,t,W,H,r);vblur(t,o,W,H,r);hblur(o,t,W,H,r);vblur(t,o,W,H,r);return o}
+function layer(key,r){ // detail = luma minus its blur (small radius = sharpness, large radius = definition); cached per image state
+  if(!det){const n=W*H,Y=new Float32Array(n),d=cur.data;for(let i=0;i<n;i++)Y[i]=.299*d[i*4]+.587*d[i*4+1]+.114*d[i*4+2];det={Y}}
+  if(!det[key]){const b=blur(det.Y,r),o=new Float32Array(W*H);for(let i=0;i<o.length;i++)o[i]=det.Y[i]-b[i];det[key]=o}
+  return det[key];
+}
 function adjust(src,dst,mask){
-  const g=id=>+$('a_'+id).value,sf=1+g('sat')/100,bp=g('bp')/100*.95,wp=1-g('wp')/100*.9,sh=g('sh')/100,hl=g('hl')/100,br=g('br')/200,ct=g('ct'),kc=ct>=0?1+ct/100*4:1+ct/100,L=new Uint8ClampedArray(256);
-  for(let i=0;i<256;i++){let v=clamp((i/255-bp)/Math.max(wp-bp,.02),0,1);v+=sh*.5*(1-v)*(1-v)+hl*.5*v*v+br;L[i]=((v-.5)*kc+.5)*255}
-  dst.set(src);const n=W*H;
+  const g=id=>+$('a_'+id).value,n=W*H,mono=$('a_mono').checked;
+  const ex=Math.pow(2,g('ex')/100*1.5),bp=g('bp')/100*.95,wp=1-g('wp')/100*.9,gm=Math.pow(2,-g('md')/60),
+    sh=g('sh')/100,hl=g('hl')/100,bl=g('brl')/100,bt=g('bt')/200,ct=g('ct'),kc=ct>=0?1+ct/100*4:1+ct/100,L=new Uint8ClampedArray(256);
+  for(let i=0;i<256;i++){let v=clamp(i/255*ex,0,1.5);v=clamp((v-bp)/Math.max(wp-bp,.02),0,1);v=Math.pow(v,gm);
+    v+=sh*.5*(1-v)*(1-v)+hl*.5*v*v+bl*(.35*(1-v)*(1-v)-.15*v*v*v)+bt;L[i]=((v-.5)*kc+.5)*255}
+  const sf=1+g('sat')/100,vb=g('vib')/100,wm=g('wm')/100,tn=g('tn')/100,sp=g('sp')/100*1.5,df=g('df')/100*1.2,
+    w1=g('wr'),w2=g('wg'),w3=g('wb'),ws=(w1+w2+w3)||1,
+    dS=sp?layer('s',Math.max(1,Math.round(Math.max(W,H)/900))):null,dD=df?layer('d',Math.round(Math.max(W,H)/60)):null;
+  dst.set(src);
   for(let i=0;i<n;i++){if(mask&&!mask[i])continue;const k=i*4;let r=src[k],gg=src[k+1],b=src[k+2];
-    if(sf!==1){const y=.299*r+.587*gg+.114*b;r=clamp(y+(r-y)*sf,0,255);gg=clamp(y+(gg-y)*sf,0,255);b=clamp(y+(b-y)*sf,0,255)}
-    dst[k]=L[r|0];dst[k+1]=L[gg|0];dst[k+2]=L[b|0]}
+    if(mono){r=gg=b=(w1*r+w2*gg+w3*b)/ws}
+    else{
+      if(sf!==1||vb){const y=.299*r+.587*gg+.114*b,s=(Math.max(r,gg,b)-Math.min(r,gg,b))/255,f=sf*(1+vb*(1-s));r=y+(r-y)*f;gg=y+(gg-y)*f;b=y+(b-y)*f}
+      if(wm){r*=1+wm*.25;b*=1-wm*.25}
+      if(tn)gg*=1-tn*.2;
+    }
+    let o0=L[clamp(r,0,255)|0],o1=L[clamp(gg,0,255)|0],o2=L[clamp(b,0,255)|0];
+    if(dS||dD){const e=(dS?dS[i]*sp:0)+(dD?dD[i]*df:0);o0+=e;o1+=e;o2+=e}
+    dst[k]=o0;dst[k+1]=o1;dst[k+2]=o2}
 }
 function preview(){
   if(!cur||mode!=='adj')return;
@@ -216,13 +247,22 @@ function pickMask(x,y){run(()=>{const r=colourMask(x,y);if(r.err)return r.err;ad
 $('amask').onchange=()=>{if(!$('amask').checked){adjMask=null;schedule()}else toast('Now tap the highlight to select it.')};
 $('azero').onclick=()=>{zero();schedule()};
 $('aauto').onclick=()=>{
-  if(!cur)return;const d=cur.data,n=W*H,h=new Uint32Array(256);let t=0;
-  for(let i=0;i<n;i++)if(!adjMask||adjMask[i]){const k=i*4;h[(.299*d[k]+.587*d[k+1]+.114*d[k+2])|0]++;t++}
-  if(!t)return;let a=0,p1=0,p99=255;
+  if(!cur)return;const d=cur.data,n=W*H;let w=[30,59,11];
+  if(adjMask){ // find the highlight colour, then keep only the channels where it is as bright as the paper (Photoshop's channel-mixer trick)
+    const hs=[new Uint32Array(256),new Uint32Array(256),new Uint32Array(256)];let t=0;
+    for(let i=0;i<n;i++)if(adjMask[i]){const k=i*4;hs[0][d[k]]++;hs[1][d[k+1]]++;hs[2][d[k+2]]++;t++}
+    const sd=hs.map(h=>{let a=0;for(let v=0;v<256;v++){a+=h[v];if(a>=t/2)return v}return 255}),mx=Math.max(...sd);
+    if(mx>=30)w=sd.map(v=>v>=mx-20?100:0);
+  }
+  zero();$('a_mono').checked=true;$('a_wr').value=w[0];$('a_wg').value=w[1];$('a_wb').value=w[2];
+  const ws=w[0]+w[1]+w[2],h=new Uint32Array(256);let t=0,a=0,p1=0,p99=255;
+  for(let i=0;i<n;i++)if(!adjMask||adjMask[i]){const k=i*4;h[((w[0]*d[k]+w[1]*d[k+1]+w[2]*d[k+2])/ws)|0]++;t++}
+  if(!t)return;
   for(let v=0;v<256;v++){a+=h[v];if(a>=t*.01){p1=v;break}}a=0;
   for(let v=0;v<256;v++){a+=h[v];if(a>=t*.99){p99=v;break}}
-  zero();$('a_sat').value=-100;$('a_bp').value=clamp(Math.round(p1/255/.95*100),0,100);$('a_wp').value=clamp(Math.round((1-p99/255)/.9*100),0,100);
-  schedule();toast(adjMask?'Auto reveal applied. Fine-tune with the sliders.':'Tip: tick "Highlight colour only" and tap the highlight for a stronger result.',3200);
+  if(p99-p1<4){p1=Math.max(0,p1-2);p99=p1+4}
+  $('a_bp').value=clamp(Math.round(p1/255/.95*100),0,100);$('a_wp').value=clamp(Math.round((1-p99/255)/.9*100),0,100);
+  syncV();schedule();toast(adjMask?'Auto reveal applied. Fine-tune with the sliders.':'Tip: tick "Highlight colour only" and tap the highlight for a stronger result.',3200);
 };
 $('aapply').onclick=()=>{if(!cur||!pv)return;preview();snap();cur=copy(pv);zero();adjMask=null;$('amask').checked=false;commit();toast('Applied. You can Undo, or keep adjusting.')};
 
