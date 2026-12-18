@@ -67,14 +67,14 @@ def remove_highlight(img, seed_bgr, hue_tol):
     return out
 
 
-def layer_params(hl, paper, blend, opacity):
+def layer_params(hl, paper, blend, opacity, margin=0.03):
     """Describe the highlight as a removable layer, from two picked colours:
     hl = colour of the highlighted background, paper = colour of the same background without highlight."""
     hl = np.asarray(hl, np.float32)
     paper = np.maximum(np.asarray(paper, np.float32), 1)
     if blend == "normal":                       # translucent ink laid over the page
         a_min = float(np.max((paper - hl) / paper))
-        a = float(np.clip(max(a_min + 0.03, opacity), 0.05, 0.98))
+        a = float(np.clip(max(a_min + margin, opacity), 0.05, 0.98))
         return {"a": a, "H": np.clip(paper + (hl - paper) / a, 0, 255)}
     T = np.clip(hl / paper, 0.02, 1.0)          # marker / multiply: each channel is scaled by T
     live = T >= 0.15
@@ -112,15 +112,27 @@ def enhance(img):
 def auto_reverse(img, seed_bgr, hue_tol=12):
     """Fingerprint the highlight from the pixels themselves, then undo it in one go.
     Returns (new_image, info) or (None, message)."""
-    hsv = cv2.cvtColor(img, cv2.COLOR_BGR2HSV)
-    sh, ss = (int(v) for v in cv2.cvtColor(np.uint8([[seed_bgr]]), cv2.COLOR_BGR2HSV)[0, 0][:2])
-    if ss < 25:
-        return None, "That spot is not coloured. Click directly on the highlight."
-    dh = np.abs(hsv[:, :, 0].astype(int) - sh)
-    dh = np.minimum(dh, 180 - dh)
-    core = ((dh <= hue_tol) & (hsv[:, :, 1] >= max(25, int(ss * 0.35))) & (hsv[:, :, 2] > 40)).astype(np.uint8)
+    # select by overall colour distance (Lab), so it works for any colour: yellow, grey, black, pale...
+    lab = cv2.cvtColor(img, cv2.COLOR_BGR2LAB).astype(np.float32)
+    seed_lab = cv2.cvtColor(np.uint8([[seed_bgr]]), cv2.COLOR_BGR2LAB)[0, 0].astype(np.float32)
+    d = lab - seed_lab
+    d[:, :, 0] *= 100 / 255
+    core = (np.sqrt((d ** 2).sum(axis=2)) <= 4 + 0.8 * hue_tol).astype(np.uint8)
+    del lab, d
+    if core.mean() > 0.7:
+        return None, "That looks like the page background, not the highlight. Click the highlight itself, or lower Tolerance."
+    seed_L = float(seed_lab[0]) * 100 / 255
+    if seed_L >= 90 and np.hypot(seed_lab[1] - 128, seed_lab[2] - 128) < 10 and core.mean() > 0.25:
+        return None, "That is plain white paper, not a highlight. Click the highlight itself."
+    # a grey highlight has the same grey as the soft edges of any black text, so keep only large flat areas
+    opened = cv2.morphologyEx(core, cv2.MORPH_OPEN, np.ones((3, 3), np.uint8))
+    n_lab, lbl, stats, _ = cv2.connectedComponentsWithStats(opened, connectivity=8)
+    big = [i for i in range(1, n_lab) if stats[i, cv2.CC_STAT_AREA] >= max(150, 0.0005 * core.size)]
+    keep = np.isin(lbl, big).astype(np.uint8)
+    core = core & cv2.dilate(keep, np.ones((5, 5), np.uint8))      # original pixels around the large areas only
+    del lbl, opened, keep
     if core.sum() < 50:
-        return None, "No highlight found there. Try another spot or raise Tolerance."
+        return None, "No highlight found there. Click a plain part of the highlight, or raise Tolerance."
     ks = max(15, int(max(img.shape[:2]) / 120)) | 1
     k = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (ks, ks))
     region = cv2.morphologyEx(core, cv2.MORPH_CLOSE, k)            # also covers the text sitting inside the highlight
@@ -152,7 +164,7 @@ def auto_reverse(img, seed_bgr, hue_tol=12):
         blend = "normal"
         opacity = float(np.clip(1 - np.mean((hl - td) / paper), 0.05, 0.98))
         desc = f"translucent highlight, about {opacity * 100:.0f}% opaque"
-    prm = layer_params(hl, paper, blend, opacity)
+    prm = layer_params(hl, paper, blend, opacity, margin=0.0)    # opacity was measured, so no safety margin
     out[y0:y1, x0:x1] = rub_roi(img[y0:y1, x0:x1], w[y0:y1, x0:x1], blend, prm)
     return out, {"blend": blend, "opacity": opacity, "hl": hl, "paper": paper,
                  "text": f"Detected a {desc}; paper colour (BGR) {paper.astype(int).tolist()}. Reversed. "
