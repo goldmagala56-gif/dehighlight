@@ -5,115 +5,172 @@
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <title>Dehighlight</title>
 <link rel="manifest" href="manifest.json">
-<meta name="theme-color" content="#2b2b2b">
+<meta name="theme-color" content="#26262a">
 <link rel="apple-touch-icon" href="icon-192.png">
 <style>
-*{box-sizing:border-box}
-html,body{margin:0;height:100%;background:#1f1f1f;color:#eee;font:14px system-ui,sans-serif;-webkit-user-select:none;user-select:none}
-body{display:flex;flex-direction:column;height:100dvh;padding:env(safe-area-inset-top) 0 env(safe-area-inset-bottom)}
-.bar{display:flex;flex-wrap:wrap;gap:6px;padding:8px;background:#2b2b2b;align-items:center}
-button,label.btn{background:#3a3a3a;color:#eee;border:1px solid #555;border-radius:8px;padding:9px 12px;font:inherit;cursor:pointer;touch-action:manipulation}
-button.on{background:#2f6fed;border-color:#2f6fed}
-button:active,label.btn:active{background:#555}
-.sl{display:flex;align-items:center;gap:6px}
-.sl input{width:110px}
-#cv{flex:1;width:100%;min-height:0;touch-action:none;cursor:crosshair;background:#2b2b2b;display:block}
-#st{padding:6px 10px;background:#2b2b2b;color:#aaa;font-size:12px}
+:root{--bg:#1b1b1d;--panel:#26262a;--line:#3a3a40;--fg:#f2f2f4;--mut:#9a9aa3;--acc:#3b82f6}
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+html,body{margin:0;height:100%;background:var(--bg);color:var(--fg);font:15px/1.35 system-ui,-apple-system,"Segoe UI",sans-serif;-webkit-user-select:none;user-select:none;-webkit-touch-callout:none}
+body{display:flex;flex-direction:column;height:100dvh;padding:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left)}
+[hidden]{display:none!important}
+.top,.bot{background:var(--panel);padding:8px 10px;display:flex;gap:8px;align-items:center}
+.top{border-bottom:1px solid var(--line)}
+.bot{flex-direction:column;align-items:stretch;border-top:1px solid var(--line)}
+.logo{font-size:17px}.sp{flex:1}
+button,.btn{min-height:42px;padding:0 14px;background:#34343a;color:var(--fg);border:1px solid var(--line);border-radius:10px;font:inherit;display:inline-flex;align-items:center;justify-content:center;cursor:pointer;touch-action:manipulation}
+button:disabled{opacity:.4;cursor:default}
+.primary{background:var(--acc);border-color:var(--acc);color:#fff}
+.big{min-height:48px;padding:0 24px;font-size:16px}
+.seg{display:flex;gap:6px}.seg button{flex:1}
+.seg button.on{background:var(--acc);border-color:var(--acc)}
+.row{display:flex;gap:8px;align-items:center}.row button{padding:0 10px}
+.sl{flex:1;display:flex;align-items:center;gap:8px;min-width:0}.sl input{flex:1;min-width:0}
+#hint{font-size:12px;color:var(--mut);text-align:center}
+#stage{position:relative;flex:1;min-height:0;background:#111;overflow:hidden}
+#cv{position:absolute;inset:0;width:100%;height:100%;touch-action:none;cursor:crosshair}
+#ring{position:absolute;left:0;top:0;border:2px solid #fff;box-shadow:0 0 0 1px rgba(0,0,0,.6);border-radius:50%;pointer-events:none;display:none}
+#chip{position:absolute;top:8px;right:8px;background:rgba(0,0,0,.55);padding:2px 8px;border-radius:10px;font-size:12px;pointer-events:none}
+#empty{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;padding:20px}
+.card{max-width:340px;text-align:center;display:flex;flex-direction:column;gap:12px;align-items:center}
+.card h2{margin:0}.card p{margin:0;color:var(--mut)}.card small{color:var(--mut)}
+#toast{position:absolute;left:50%;bottom:14px;transform:translate(-50%,10px);max-width:90%;background:rgba(20,20,22,.94);border:1px solid var(--line);padding:9px 14px;border-radius:12px;opacity:0;transition:.2s;pointer-events:none;text-align:center}
+#toast.show{opacity:1;transform:translate(-50%,0)}
 </style>
 </head>
 <body>
-<div class="bar">
-  <label class="btn">Open<input id="file" type="file" accept="image/*" hidden></label>
-  <button id="save">Save</button>
-  <button id="undo">Undo</button>
-  <button id="reset">Reset</button>
-  <button id="fit">Fit</button>
-  <button id="orig">Hold: Original</button>
-  <button id="mauto" class="on">Auto Highlight</button>
-  <button id="mpaint">Paint Erase</button>
-  <span class="sl">Brush <input id="br" type="range" min="3" max="120" value="24"></span>
-  <span class="sl">Tolerance <input id="tol" type="range" min="3" max="40" value="12"></span>
-</div>
-<canvas id="cv"></canvas>
-<div id="st">Tap Open to choose a photo or screenshot.</div>
+<header class="top">
+  <b class="logo">Dehighlight</b><span class="sp"></span>
+  <label class="btn" for="file">Open</label><input id="file" type="file" accept="image/*" hidden>
+  <button id="undo" title="Undo">↶</button><button id="redo" title="Redo">↷</button>
+  <button id="save" class="primary">Save</button>
+</header>
+<main id="stage">
+  <canvas id="cv"></canvas><div id="ring"></div><div id="chip"></div>
+  <div id="empty"><div class="card"><h2>Remove highlights</h2>
+    <p>Open a photo or screenshot, tap the highlighted area, and it's gone.</p>
+    <label class="btn primary big" for="file">Open a photo</label>
+    <small>You can also drop an image here or paste one with Ctrl+V. Everything stays on your device.</small></div></div>
+  <div id="toast"></div>
+</main>
+<footer class="bot">
+  <div class="seg"><button id="mauto" class="on">Tap to remove</button><button id="mpaint">Paint to erase</button></div>
+  <div class="row">
+    <div class="sl" id="slauto"><span>Colour range</span><input id="tol" type="range" min="3" max="40" value="12"></div>
+    <div class="sl" id="slpaint" hidden><span>Brush</span><input id="br" type="range" min="3" max="120" value="24"></div>
+    <button id="fit">Fit</button><button id="orig">Hold: Original</button><button id="reset">Reset</button>
+  </div>
+  <div id="hint"></div>
+</footer>
 <script>
 const $=id=>document.getElementById(id);
 const cv=$('cv'),ctx=cv.getContext('2d'),oc=document.createElement('canvas'),wc=document.createElement('canvas');
-let W=0,H=0,cur=null,origData=null,hist=[],z=1,ox=0,oy=0,showOrig=false,mode='auto',stroke=null,tapOK=false,gest=null;
+let W=0,H=0,cur=null,origData=null,hist=[],fwd=[],z=1,ox=0,oy=0,showOrig=false,mode='auto',stroke=null,tapOK=false,gest=null,dirty=false,name='image',tt;
 const ptrs=new Map(),clamp=(v,a,b)=>Math.min(Math.max(v,a),b),o3=new Float32Array(3);
 
+/* ---------- settings ---------- */
+try{const s=JSON.parse(localStorage.getItem('dh')||'{}');if(s.br)$('br').value=s.br;if(s.tol)$('tol').value=s.tol;if(s.mode==='paint')mode='paint'}catch(e){}
+function persist(){try{localStorage.setItem('dh',JSON.stringify({br:$('br').value,tol:$('tol').value,mode}))}catch(e){}}
+$('br').oninput=$('tol').oninput=persist;
+
+/* ---------- ui helpers ---------- */
+function toast(t,ms=2200){const e=$('toast');e.textContent=t;e.classList.add('show');clearTimeout(tt);if(ms)tt=setTimeout(()=>e.classList.remove('show'),ms)}
+function ui(){
+  $('undo').disabled=!hist.length;$('redo').disabled=!fwd.length;
+  $('save').disabled=$('reset').disabled=$('fit').disabled=$('orig').disabled=!cur;
+  $('empty').hidden=!!cur;
+  $('mauto').classList.toggle('on',mode==='auto');$('mpaint').classList.toggle('on',mode==='paint');
+  $('slauto').hidden=mode!=='auto';$('slpaint').hidden=mode!=='paint';
+  $('hint').textContent=mode==='auto'?'Tap the highlighted area. Pinch to zoom, drag with two fingers to move.':'Draw over what you want to remove. Pinch to zoom, two fingers to move.';
+}
+function run(fn){toast('Working…',0);setTimeout(()=>{let m;try{m=fn()}catch(e){console.error(e);m='Something went wrong. Try Undo.'}toast(m||'Done')},30)}
+function setMode(m){mode=m;persist();ui();$('ring').style.display='none'}
+$('mauto').onclick=()=>setMode('auto');$('mpaint').onclick=()=>setMode('paint');
+
 /* ---------- view ---------- */
-function sizeCanvas(){const d=devicePixelRatio||1;cv.width=Math.round(cv.clientWidth*d);cv.height=Math.round(cv.clientHeight*d);render()}
-new ResizeObserver(sizeCanvas).observe(cv);
+new ResizeObserver(()=>{const d=devicePixelRatio||1;cv.width=Math.round(cv.clientWidth*d);cv.height=Math.round(cv.clientHeight*d);render()}).observe(cv);
 function render(){
   ctx.setTransform(1,0,0,1,0,0);ctx.clearRect(0,0,cv.width,cv.height);
+  $('chip').textContent=cur?Math.round(z*100)+'%'+(showOrig?' · original':''):'';
   if(!cur)return;
-  const d=devicePixelRatio||1;
-  ctx.setTransform(d*z,0,0,d*z,d*ox,d*oy);
-  ctx.imageSmoothingEnabled=z<2;
+  const d=devicePixelRatio||1;ctx.setTransform(d*z,0,0,d*z,d*ox,d*oy);ctx.imageSmoothingEnabled=z<2;
   ctx.drawImage(showOrig?oc:wc,0,0);
-  if(stroke&&stroke.length){
-    ctx.strokeStyle='rgba(255,0,0,.5)';ctx.lineWidth=+$('br').value;ctx.lineCap=ctx.lineJoin='round';
-    ctx.beginPath();ctx.moveTo(stroke[0][0],stroke[0][1]);for(const p of stroke)ctx.lineTo(p[0],p[1]);ctx.stroke();
-  }
-  $('st').textContent='Zoom '+Math.round(z*100)+'%  |  '+(showOrig?'showing ORIGINAL':(mode==='auto'?'tap a highlight to remove it':'paint over what to erase'))+'  |  pinch = zoom, two fingers = move';
+  if(stroke&&stroke.length){ctx.strokeStyle='rgba(255,0,0,.5)';ctx.lineWidth=+$('br').value;ctx.lineCap=ctx.lineJoin='round';
+    ctx.beginPath();ctx.moveTo(stroke[0][0],stroke[0][1]);for(const p of stroke)ctx.lineTo(p[0],p[1]);ctx.stroke()}
 }
 function fit(){if(!cur)return;const cw=cv.clientWidth,ch=cv.clientHeight;z=Math.min(cw/W,ch/H);ox=(cw-W*z)/2;oy=(ch-H*z)/2;render()}
 function zoomAt(cx,cy,k){const nz=clamp(z*k,.03,40);k=nz/z;ox=cx-(cx-ox)*k;oy=cy-(cy-oy)*k;z=nz}
 function toImg(cx,cy){const r=cv.getBoundingClientRect();return[(cx-r.left-ox)/z,(cy-r.top-oy)/z]}
+$('fit').onclick=fit;
 
-/* ---------- file ---------- */
-$('file').onchange=e=>{
-  const f=e.target.files[0];if(!f)return;
+/* ---------- open / save ---------- */
+function loadFile(f){
+  if(!f)return;if(!f.type.startsWith('image/')){toast('That is not an image file.');return}
+  if(dirty&&!confirm('Discard your current edits and open this image?'))return;
   const im=new Image();
   im.onload=()=>{
     const s=Math.min(1,2400/Math.max(im.naturalWidth,im.naturalHeight));
-    W=Math.round(im.naturalWidth*s);H=Math.round(im.naturalHeight*s);
-    oc.width=wc.width=W;oc.height=wc.height=H;
-    const c=oc.getContext('2d');c.drawImage(im,0,0,W,H);
-    cur=c.getImageData(0,0,W,H);origData=new ImageData(new Uint8ClampedArray(cur.data),W,H);
-    wc.getContext('2d').putImageData(cur,0,0);hist=[];URL.revokeObjectURL(im.src);fit();
+    W=Math.round(im.naturalWidth*s);H=Math.round(im.naturalHeight*s);oc.width=wc.width=W;oc.height=wc.height=H;
+    const c=oc.getContext('2d');c.drawImage(im,0,0,W,H);cur=c.getImageData(0,0,W,H);
+    origData=new ImageData(new Uint8ClampedArray(cur.data),W,H);wc.getContext('2d').putImageData(cur,0,0);
+    name=(f.name||'image').replace(/\.[^.]+$/,'');hist=[];fwd=[];dirty=false;URL.revokeObjectURL(im.src);fit();ui();
+    toast(mode==='auto'?'Tap a highlighted area to remove it':'Paint over what you want to remove');
   };
-  im.onerror=()=>alert('Could not open that image.');
-  im.src=URL.createObjectURL(f);e.target.value='';
+  im.onerror=()=>toast('Could not open that image.');
+  im.src=URL.createObjectURL(f);
+}
+$('file').onchange=e=>{loadFile(e.target.files[0]);e.target.value=''};
+addEventListener('dragover',e=>e.preventDefault());
+addEventListener('drop',e=>{e.preventDefault();loadFile(e.dataTransfer.files[0])});
+addEventListener('paste',e=>{const f=[...(e.clipboardData?.files||[])].find(x=>x.type.startsWith('image/'));if(f){e.preventDefault();loadFile(f)}});
+addEventListener('beforeunload',e=>{if(dirty){e.preventDefault();e.returnValue=''}});
+$('save').onclick=()=>{
+  if(!cur)return;
+  wc.toBlob(async b=>{
+    const fn=name+'-dehighlighted.png',f=new File([b],fn,{type:'image/png'});
+    if(matchMedia('(pointer:coarse)').matches&&navigator.canShare&&navigator.canShare({files:[f]})){
+      try{await navigator.share({files:[f]});dirty=false;toast('Saved');return}catch(e){if(e.name==='AbortError')return}
+    }
+    const a=document.createElement('a');a.href=URL.createObjectURL(b);a.download=fn;a.click();setTimeout(()=>URL.revokeObjectURL(a.href),8000);
+    dirty=false;toast('Saved to your downloads');
+  },'image/png');
 };
-$('save').onclick=()=>{if(!cur)return;wc.toBlob(b=>{const a=document.createElement('a');a.href=URL.createObjectURL(b);a.download='edited.png';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),8000)},'image/png')};
 
 /* ---------- history ---------- */
-function snap(){hist.push(new ImageData(new Uint8ClampedArray(cur.data),W,H));if(hist.length>8)hist.shift()}
-function commit(){wc.getContext('2d').putImageData(cur,0,0);render()}
-$('undo').onclick=()=>{if(hist.length){cur=hist.pop();commit()}};
-$('reset').onclick=()=>{if(!cur)return;snap();cur=new ImageData(new Uint8ClampedArray(origData.data),W,H);commit()};
-$('fit').onclick=fit;
-const ob=$('orig');
+const copy=d=>new ImageData(new Uint8ClampedArray(d.data),W,H);
+function snap(){hist.push(copy(cur));if(hist.length>8)hist.shift();fwd=[]}
+function commit(){wc.getContext('2d').putImageData(cur,0,0);dirty=true;render();ui()}
+$('undo').onclick=()=>{if(!hist.length)return;fwd.push(copy(cur));cur=hist.pop();commit()};
+$('redo').onclick=()=>{if(!fwd.length)return;hist.push(copy(cur));cur=fwd.pop();commit()};
+$('reset').onclick=()=>{if(!cur)return;snap();cur=copy(origData);commit();toast('Back to the original. Undo brings your edits back.')};
+const ob=$('orig');ob.oncontextmenu=e=>e.preventDefault();
 ob.onpointerdown=()=>{showOrig=true;render()};
 ['pointerup','pointerleave','pointercancel'].forEach(t=>ob.addEventListener(t,()=>{if(showOrig){showOrig=false;render()}}));
-$('mauto').onclick=()=>setMode('auto');$('mpaint').onclick=()=>setMode('paint');
-function setMode(m){mode=m;$('mauto').classList.toggle('on',m==='auto');$('mpaint').classList.toggle('on',m==='paint');render()}
 
-/* ---------- Auto Highlight ---------- */
+/* ---------- Auto highlight ---------- */
 function hsv(r,g,b){const mx=Math.max(r,g,b),mn=Math.min(r,g,b),df=mx-mn;let h=0;
   if(df){if(mx===r)h=60*(((g-b)/df)%6);else if(mx===g)h=60*((b-r)/df+2);else h=60*((r-g)/df+4);if(h<0)h+=360}
   o3[0]=h;o3[1]=mx?df/mx*255:0;o3[2]=mx}
-function applyAuto(x,y){
+function applyAuto(x,y){run(()=>{
   x=clamp(Math.round(x),0,W-1);y=clamp(Math.round(y),0,H-1);
-  snap();const d=cur.data,n=W*H,R=[],G=[],B=[];
+  const d=cur.data,n=W*H,R=[],G=[],B=[];
   for(let j=-2;j<=2;j++)for(let i=-2;i<=2;i++){const k=(clamp(y+j,0,H-1)*W+clamp(x+i,0,W-1))*4;R.push(d[k]);G.push(d[k+1]);B.push(d[k+2])}
   const med=a=>a.sort((p,q)=>p-q)[12],sd=[med(R),med(G),med(B)];
   hsv(sd[0],sd[1],sd[2]);const sh=o3[0],ss=o3[1],tdeg=(+$('tol').value)*2,smin=Math.max(25,ss*.35);
+  if(ss<25)return 'That spot is not coloured. Tap directly on the highlight.';
   const m=new Uint8Array(n);
   for(let i=0;i<n;i++){const k=i*4;hsv(d[k],d[k+1],d[k+2]);let dh=Math.abs(o3[0]-sh);dh=Math.min(dh,360-dh);
     if(dh<=tdeg&&o3[1]>=smin&&o3[2]>40)m[i]=1}
-  const m2=new Uint8Array(n);
+  const m2=new Uint8Array(n);let cnt=0;
   for(let yy=0;yy<H;yy++)for(let xx=0;xx<W;xx++)if(m[yy*W+xx])
-    for(let j=-1;j<=1;j++){const y2=yy+j;if(y2<0||y2>=H)continue;for(let i=-1;i<=1;i++){const x2=xx+i;if(x2>=0&&x2<W)m2[y2*W+x2]=1}}
-  const f=sd.map(c=>clamp(c/255,.25,1));
+    for(let j=-1;j<=1;j++){const y2=yy+j;if(y2<0||y2>=H)continue;for(let i=-1;i<=1;i++){const x2=xx+i;if(x2>=0&&x2<W&&!m2[y2*W+x2]){m2[y2*W+x2]=1;cnt++}}}
+  if(cnt<30)return 'No highlight found there. Tap the coloured area, or widen the colour range.';
+  snap();const f=sd.map(c=>clamp(c/255,.25,1));
   for(let i=0;i<n;i++)if(m2[i]){const k=i*4;d[k]=Math.min(255,d[k]/f[0]);d[k+1]=Math.min(255,d[k+1]/f[1]);d[k+2]=Math.min(255,d[k+2]/f[2])}
-  commit();
-}
+  commit();return 'Highlight removed. Not quite right? Undo and change the colour range.';
+})}
 
-/* ---------- Paint Erase (fills inward from the edges) ---------- */
-function applyPaint(){
+/* ---------- Paint erase ---------- */
+function applyPaint(){run(()=>{
   const br=+$('br').value,mc=document.createElement('canvas');mc.width=W;mc.height=H;
   const c=mc.getContext('2d');c.strokeStyle='#fff';c.lineWidth=br;c.lineCap=c.lineJoin='round';
   c.beginPath();c.moveTo(stroke[0][0],stroke[0][1]);for(const p of stroke)c.lineTo(p[0],p[1]);c.stroke();
@@ -121,25 +178,28 @@ function applyPaint(){
   const pad=Math.ceil(br/2)+2;x0=clamp(Math.floor(x0-pad),0,W-1);y0=clamp(Math.floor(y0-pad),0,H-1);x1=clamp(Math.ceil(x1+pad),0,W-1);y1=clamp(Math.ceil(y1+pad),0,H-1);
   const a=c.getImageData(0,0,W,H).data,un=new Uint8Array(W*H);let rem=[];
   for(let y=y0;y<=y1;y++)for(let x=x0;x<=x1;x++){const i=y*W+x;if(a[i*4+3]>100){un[i]=1;rem.push(i)}}
-  if(!rem.length)return;
+  if(!rem.length)return 'Nothing to erase there.';
   snap();const d=cur.data;
-  while(rem.length){
-    const fill=[],next=[];
-    for(const i of rem){
-      const x=i%W,y=(i/W)|0;let r=0,g=0,b=0,wt=0;
+  while(rem.length){const fill=[],next=[];
+    for(const i of rem){const x=i%W,y=(i/W)|0;let r=0,g=0,b=0,wt=0;
       for(let j=-2;j<=2;j++){const yy=y+j;if(yy<0||yy>=H)continue;
         for(let k=-2;k<=2;k++){const xx=x+k;if(xx<0||xx>=W)continue;const q=yy*W+xx;if(un[q])continue;
           const w=(Math.abs(j)<=1&&Math.abs(k)<=1)?2:1;r+=d[q*4]*w;g+=d[q*4+1]*w;b+=d[q*4+2]*w;wt+=w}}
-      if(wt)fill.push(i,r/wt,g/wt,b/wt);else next.push(i);
-    }
+      if(wt)fill.push(i,r/wt,g/wt,b/wt);else next.push(i)}
     if(!fill.length)break;
     for(let t=0;t<fill.length;t+=4){const i=fill[t];d[i*4]=fill[t+1];d[i*4+1]=fill[t+2];d[i*4+2]=fill[t+3];un[i]=0}
-    rem=next;
-  }
-  commit();
-}
+    rem=next}
+  commit();return 'Erased';
+})}
 
 /* ---------- touch / mouse ---------- */
+const ring=$('ring');
+function moveRing(e){
+  if(mode!=='paint'||!cur||showOrig||ptrs.size>1){ring.style.display='none';return}
+  const r=$('stage').getBoundingClientRect(),d=Math.max((+$('br').value)*z,6);
+  ring.style.cssText=`display:block;width:${d}px;height:${d}px;transform:translate(${e.clientX-r.left-d/2}px,${e.clientY-r.top-d/2}px)`;
+}
+cv.addEventListener('pointermove',moveRing);cv.addEventListener('pointerleave',()=>ring.style.display='none');
 cv.addEventListener('contextmenu',e=>e.preventDefault());
 cv.addEventListener('wheel',e=>{if(!cur)return;e.preventDefault();const r=cv.getBoundingClientRect();zoomAt(e.clientX-r.left,e.clientY-r.top,e.deltaY<0?1.15:1/1.15);render()},{passive:false});
 function twoPts(){const p=[...ptrs.values()],r=cv.getBoundingClientRect();
@@ -147,35 +207,37 @@ function twoPts(){const p=[...ptrs.values()],r=cv.getBoundingClientRect();
 cv.onpointerdown=e=>{
   if(!cur)return;cv.setPointerCapture(e.pointerId);
   ptrs.set(e.pointerId,{x:e.clientX,y:e.clientY,sx:e.clientX,sy:e.clientY,pan:e.pointerType==='mouse'&&e.button!==0});
-  if(ptrs.size===2){ptrs.forEach(p=>p.pan=true);gest=twoPts();stroke=null;tapOK=false;render()}
-  else if(ptrs.size===1&&!ptrs.get(e.pointerId).pan&&!showOrig){tapOK=true;if(mode==='paint'){stroke=[toImg(e.clientX,e.clientY)];render()}}
+  if(ptrs.size===2){ptrs.forEach(p=>p.pan=true);gest=twoPts();stroke=null;tapOK=false;ring.style.display='none';render()}
+  else if(ptrs.size===1&&!ptrs.get(e.pointerId).pan&&!showOrig){tapOK=true;moveRing(e);if(mode==='paint'){stroke=[toImg(e.clientX,e.clientY)];render()}}
 };
 cv.onpointermove=e=>{
   const p=ptrs.get(e.pointerId);if(!p)return;
   const dx=e.clientX-p.x,dy=e.clientY-p.y;p.x=e.clientX;p.y=e.clientY;
   if(ptrs.size>=2&&gest){const g=twoPts();zoomAt(g.cx,g.cy,g.d/gest.d);ox+=g.cx-gest.cx;oy+=g.cy-gest.cy;gest=g;render()}
   else if(p.pan){ox+=dx;oy+=dy;render()}
-  else{
-    if(Math.hypot(e.clientX-p.sx,e.clientY-p.sy)>8)tapOK=false;
-    if(stroke){stroke.push(toImg(e.clientX,e.clientY));render()}
-  }
+  else{if(Math.hypot(e.clientX-p.sx,e.clientY-p.sy)>8)tapOK=false;if(stroke){stroke.push(toImg(e.clientX,e.clientY));render()}}
 };
 function endPtr(e){
   const p=ptrs.get(e.pointerId);if(!p)return;ptrs.delete(e.pointerId);
   if(ptrs.size<2)gest=null;
+  if(e.pointerType==='touch')ring.style.display='none';
   if(ptrs.size===0){
-    if(stroke&&stroke.length&&e.type==='pointerup')applyPaint();
-    else if(tapOK&&mode==='auto'&&!p.pan&&e.type==='pointerup'){const[x,y]=toImg(e.clientX,e.clientY);applyAuto(x,y)}
+    const ok=e.type==='pointerup';
+    if(stroke&&stroke.length&&ok)applyPaint();
+    else if(tapOK&&mode==='auto'&&!p.pan&&ok){const[x,y]=toImg(e.clientX,e.clientY);applyAuto(x,y)}
     stroke=null;tapOK=false;render();
   }
 }
 cv.onpointerup=endPtr;cv.onpointercancel=endPtr;
 addEventListener('keydown',e=>{
-  if((e.ctrlKey||e.metaKey)&&e.key==='z'){$('undo').click();e.preventDefault()}
-  else if(e.key==='f')fit();else if(e.key==='c'&&!showOrig){showOrig=true;render()}
+  if(e.target.tagName==='INPUT'&&e.target.type!=='range')return;
+  if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='z'){(e.shiftKey?$('redo'):$('undo')).click();e.preventDefault()}
+  else if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='y'){$('redo').click();e.preventDefault()}
+  else if(e.key==='f'&&!e.ctrlKey)fit();else if(e.key==='c'&&!e.ctrlKey&&!showOrig&&cur){showOrig=true;render()}
 });
 addEventListener('keyup',e=>{if(e.key==='c'&&showOrig){showOrig=false;render()}});
 if('serviceWorker' in navigator)addEventListener('load',()=>navigator.serviceWorker.register('sw.js').catch(()=>{}));
+ui();
 </script>
 </body>
 </html>
