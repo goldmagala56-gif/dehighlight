@@ -20,6 +20,7 @@ Keys: Ctrl+O open, Ctrl+S save, Ctrl+Z undo
 """
 import math
 import os
+import time
 import tkinter as tk
 from tkinter import filedialog, messagebox
 
@@ -64,6 +65,48 @@ def remove_highlight(img, seed_bgr, hue_tol):
     return out
 
 
+def layer_params(hl, paper, blend, opacity):
+    """Describe the highlight as a removable layer, from two picked colours:
+    hl = colour of the highlighted background, paper = colour of the same background without highlight."""
+    hl = np.asarray(hl, np.float32)
+    paper = np.maximum(np.asarray(paper, np.float32), 1)
+    if blend == "normal":                       # translucent ink laid over the page
+        a_min = float(np.max((paper - hl) / paper))
+        a = float(np.clip(max(a_min + 0.03, opacity), 0.05, 0.98))
+        return {"a": a, "H": np.clip(paper + (hl - paper) / a, 0, 255)}
+    T = np.clip(hl / paper, 0.02, 1.0)          # marker / multiply: each channel is scaled by T
+    live = T >= 0.15
+    if not live.any():
+        live[:] = True
+        T = np.maximum(T, 0.15)
+    return {"T": T, "live": live}
+
+
+def rub_roi(base, R, blend, prm):
+    """Remove a fraction R (0..1, per pixel) of the highlight layer from the pixels in `base`."""
+    px = base.astype(np.float32)
+    R3 = R[..., None]
+    if blend == "normal":
+        A = np.minimum(R3 * prm["a"], 0.97)
+        out = (px - A * prm["H"]) / np.maximum(1 - A, 0.02)
+    else:
+        live = prm["live"]
+        out = px.copy()
+        out[..., live] = px[..., live] / np.power(prm["T"][live], R3)
+        if (~live).any():                       # channel the marker blacked out: refill from the others
+            avg = out[..., live].mean(axis=2, keepdims=True)
+            Rc = np.minimum(R3, 1.0)
+            out[..., ~live] = px[..., ~live] * (1 - Rc) + avg * Rc
+    return np.clip(out, 0, 255).astype(np.uint8)
+
+
+def enhance(img):
+    """Display aid: strong local contrast on a grey copy, so faint changes become visible."""
+    g = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
+    g = cv2.createCLAHE(clipLimit=4.0, tileGridSize=(8, 8)).apply(g)
+    return cv2.cvtColor(g, cv2.COLOR_GRAY2BGR)
+
+
 class App:
     def __init__(self, root):
         self.root = root
@@ -85,6 +128,19 @@ class App:
         self.mode = tk.StringVar(value="auto")
         self.brush = tk.IntVar(value=20)
         self.tol = tk.IntVar(value=12)
+        self.strength = tk.IntVar(value=10)     # % of the highlight removed per pass
+        self.soft = tk.IntVar(value=60)         # brush edge softness
+        self.opacity = tk.IntVar(value=70)      # guess of highlight thickness (translucent mode)
+        self.blend = tk.StringVar(value="normal")
+        self.enhance = tk.BooleanVar(value=True)
+        self.hl = None                          # picked highlight colour (BGR)
+        self.paper = np.array([255, 255, 255], np.float32)
+        self.rub_base = self.rub_acc = self.rub_prm = self.rub_img0 = self.rub_rem0 = None
+        self.rub_orig = self.removed = self.rub_box = None
+        self.rub_sid = 0
+        self.rub_last = (0, 0)
+        self._t = 0.0
+        self.mode.set("rub")
 
         bar = tk.Frame(root, padx=6, pady=6)
         bar.pack(fill="x")
@@ -105,6 +161,21 @@ class App:
         tk.Scale(bar, from_=3, to=80, orient="horizontal", variable=self.brush, length=90).pack(side="left")
         tk.Label(bar, text=" Tolerance").pack(side="left")
         tk.Scale(bar, from_=3, to=40, orient="horizontal", variable=self.tol, length=90).pack(side="left")
+
+        bar2 = tk.Frame(root, padx=6, pady=2)
+        bar2.pack(fill="x")
+        tk.Radiobutton(bar2, text="Rub to reveal", variable=self.mode, value="rub").pack(side="left")
+        tk.Button(bar2, text="1. Pick highlight colour", command=lambda: self.start_pick("pick_hl")).pack(side="left", padx=3)
+        tk.Button(bar2, text="2. Pick paper colour (optional)", command=lambda: self.start_pick("pick_paper")).pack(side="left", padx=3)
+        tk.Radiobutton(bar2, text="Translucent", variable=self.blend, value="normal").pack(side="left")
+        tk.Radiobutton(bar2, text="Marker (multiply)", variable=self.blend, value="multiply").pack(side="left")
+        tk.Checkbutton(bar2, text="Enhance view (display only)", variable=self.enhance, command=self.redraw).pack(side="left", padx=6)
+        tk.Button(bar2, text="Save enhanced...", command=lambda: self.save_file(True)).pack(side="left")
+        bar3 = tk.Frame(root, padx=6, pady=0)
+        bar3.pack(fill="x")
+        for label, var, lo, hi in (("Removed per pass %", self.strength, 2, 40), ("Softness", self.soft, 0, 100), ("Opacity guess %", self.opacity, 30, 98)):
+            tk.Label(bar3, text=label).pack(side="left")
+            tk.Scale(bar3, from_=lo, to=hi, orient="horizontal", variable=var, length=110).pack(side="left", padx=(2, 10))
 
         self.canvas = tk.Canvas(root, bg="#2b2b2b", highlightthickness=0, cursor="crosshair")
         self.canvas.pack(fill="both", expand=True)
@@ -137,17 +208,18 @@ class App:
             messagebox.showerror("Error", "Could not open that image.")
             return
         self.img, self.orig, self.history = img, img.copy(), []
+        self.rub_orig = None
         self.status.config(text=f"Opened {path}")
         self.fit()
 
-    def save_file(self):
+    def save_file(self, enhanced=False):
         if self.img is None:
             return
         path = filedialog.asksaveasfilename(defaultextension=".png",
                                             filetypes=[("PNG", "*.png"), ("JPEG", "*.jpg")])
         if not path:
             return
-        ok, buf = cv2.imencode("." + path.rsplit(".", 1)[-1].lower(), self.img)
+        ok, buf = cv2.imencode("." + path.rsplit(".", 1)[-1].lower(), enhance(self.img) if enhanced else self.img)
         if ok:
             buf.tofile(path)
             self.status.config(text=f"Saved {path}")
@@ -216,6 +288,8 @@ class App:
         dw, dh = max(int(round((x1 - x0) * z)), 1), max(int(round((y1 - y0) * z)), 1)
         interp = cv2.INTER_AREA if z < 1 else (cv2.INTER_NEAREST if z >= 4 else cv2.INTER_LINEAR)
         view = cv2.resize(crop, (dw, dh), interpolation=interp)
+        if self.enhance.get():
+            view = enhance(view)
         self.tk_img = ImageTk.PhotoImage(Image.fromarray(cv2.cvtColor(view, cv2.COLOR_BGR2RGB)))
         self.canvas.create_image(self.ox + x0 * z, self.oy + y0 * z, image=self.tk_img, anchor="nw")
         label = "ORIGINAL (release to return)" if self.show_orig else "edited"
@@ -257,14 +331,24 @@ class App:
 
     # ---------- editing ----------
     def push(self):
-        self.history.append(self.img.copy())
-        if len(self.history) > 30:
+        self.rub_orig = None                    # any other edit ends the rubbing session
+        self.history.append(("full", self.img.copy()))
+        if len(self.history) > 12:
             self.history.pop(0)
 
     def undo(self):
-        if self.history:
-            self.img = self.history.pop()
-            self.redraw()
+        if not self.history:
+            return
+        entry = self.history.pop()
+        if entry[0] == "full":
+            self.img = entry[1]
+            self.rub_orig = None
+        else:
+            _, sid, y0, y1, x0, x1, ip, rp = entry
+            self.img[y0:y1, x0:x1] = ip
+            if self.rub_orig is not None and sid == self.rub_sid:
+                self.removed[y0:y1, x0:x1] = rp
+        self.redraw()
 
     def reset(self):
         if self.img is None:
@@ -273,8 +357,93 @@ class App:
         self.img = self.orig.copy()
         self.redraw()
 
+    # ---------- rub to reveal ----------
+    def start_pick(self, which):
+        if self.img is None:
+            return
+        self.mode.set(which)
+        self.status.config(text="Click a plain part of the HIGHLIGHT (no text on it)." if which == "pick_hl"
+                           else "Click clean background next to the highlight (skip this if the page is white).")
+
+    def pick(self, e, which):
+        x, y = self.to_img(e.x, e.y)
+        c = np.median(self.img[max(y - 2, 0):y + 3, max(x - 2, 0):x + 3].reshape(-1, 3), axis=0).astype(np.float32)
+        if which == "hl":
+            self.hl = c
+        else:
+            self.paper = c
+        self.mode.set("rub")
+        passes = math.ceil(100 / max(self.strength.get(), 1))
+        self.status.config(text=f"Picked colour (BGR) {c.astype(int).tolist()}. Now rub over the highlight: "
+                                f"about {passes} passes remove it fully. Drag again for each layer.")
+
+    def rub_begin(self, e):
+        if self.hl is None:
+            self.status.config(text="First press '1. Pick highlight colour' and click the highlight.")
+            return
+        if self.rub_orig is None or self.rub_orig.shape != self.img.shape:
+            self.rub_orig = self.img.copy()     # rubbing always recomputes from this untouched copy
+            self.removed = np.zeros(self.img.shape[:2], np.float32)
+            self.rub_sid += 1
+        self.rub_img0 = self.img.copy()         # state before this stroke (for Undo)
+        self.rub_rem0 = self.removed.copy()
+        self.rub_base = self.rub_img0
+        self.rub_box = None
+        self.rub_acc = np.zeros(self.img.shape[:2], np.float32)
+        self.rub_prm = layer_params(self.hl, self.paper, self.blend.get(), self.opacity.get() / 100)
+        self.rub_last = self.to_img(e.x, e.y)
+        self.rub_stamp(*self.rub_last)
+        self.redraw()
+
+    def rub_stamp(self, cx, cy):
+        h, w = self.img.shape[:2]
+        r = max(self.brush.get() // 2, 1)
+        x0, x1, y0, y1 = max(cx - r, 0), min(cx + r + 1, w), max(cy - r, 0), min(cy + r + 1, h)
+        if x0 >= x1 or y0 >= y1:
+            return
+        yy, xx = np.ogrid[y0:y1, x0:x1]
+        d = np.sqrt((xx - cx) ** 2 + (yy - cy) ** 2) / r
+        hard = 1 - 0.9 * self.soft.get() / 100
+        wgt = np.clip((1 - d) / (1 - hard + 1e-6), 0, 1).astype(np.float32)
+        acc = self.rub_acc[y0:y1, x0:x1]
+        np.maximum(acc, wgt, out=acc)           # one stroke removes at most one layer at each pixel
+        R = np.minimum(self.rub_rem0[y0:y1, x0:x1] + acc * self.strength.get() / 100, 1.5)
+        self.removed[y0:y1, x0:x1] = R
+        self.img[y0:y1, x0:x1] = rub_roi(self.rub_orig[y0:y1, x0:x1], R, self.blend.get(), self.rub_prm)
+        b = self.rub_box
+        self.rub_box = [x0, y0, x1, y1] if b is None else [min(b[0], x0), min(b[1], y0), max(b[2], x1), max(b[3], y1)]
+
+    def rub_move(self, e):
+        x, y = self.to_img(e.x, e.y)
+        lx, ly = self.rub_last
+        n = max(int(math.hypot(x - lx, y - ly) / max(self.brush.get() * 0.2, 1)), 1)
+        for i in range(1, n + 1):
+            self.rub_stamp(int(lx + (x - lx) * i / n), int(ly + (y - ly) * i / n))
+        self.rub_last = (x, y)
+        if time.time() - self._t > 0.03:
+            self._t = time.time()
+            self.redraw()
+
+    def rub_end(self):
+        if self.rub_box:
+            x0, y0, x1, y1 = self.rub_box
+            self.history.append(("patch", self.rub_sid, y0, y1, x0, x1,
+                                 self.rub_img0[y0:y1, x0:x1].copy(), self.rub_rem0[y0:y1, x0:x1].copy()))
+            if len(self.history) > 12:
+                self.history.pop(0)
+        self.rub_base = self.rub_acc = self.rub_img0 = self.rub_rem0 = None
+        self.redraw()
+        self.status.config(text="Pass done. Drag over the same spot again to remove another layer (Undo removes a pass).")
+
     def on_down(self, e):
         if self.img is None or self.show_orig:
+            return
+        m = self.mode.get()
+        if m in ("pick_hl", "pick_paper"):
+            self.pick(e, "hl" if m == "pick_hl" else "paper")
+            return
+        if m == "rub":
+            self.rub_begin(e)
             return
         if self.mode.get() == "auto":
             x, y = self.to_img(e.x, e.y)
@@ -293,6 +462,9 @@ class App:
             self.last = (e.x, e.y)
 
     def on_drag(self, e):
+        if self.rub_base is not None:
+            self.rub_move(e)
+            return
         if self.img is None or self.mode.get() != "paint" or not self.stroke:
             return
         self.stroke.append(self.to_img(e.x, e.y))
@@ -302,6 +474,9 @@ class App:
         self.last = (e.x, e.y)
 
     def on_up(self, e):
+        if self.rub_base is not None:
+            self.rub_end()
+            return
         if self.img is None or self.mode.get() != "paint" or not self.stroke:
             return
         h, w = self.img.shape[:2]
