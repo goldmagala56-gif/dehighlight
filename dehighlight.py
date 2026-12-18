@@ -18,15 +18,17 @@ Batch: click a highlight once (Auto Highlight), then Batch folder... cleans a wh
 
 Keys: Ctrl+O open, Ctrl+S save, Ctrl+Z undo
 """
+import io
 import math
 import os
+import re
 import time
 import tkinter as tk
 from tkinter import filedialog, messagebox
 
 import cv2
 import numpy as np
-from PIL import Image, ImageTk
+from PIL import ExifTags, Image, ImageTk
 
 
 def remove_highlight(img, seed_bgr, hue_tol):
@@ -107,6 +109,113 @@ def enhance(img):
     return cv2.cvtColor(g, cv2.COLOR_GRAY2BGR)
 
 
+def auto_reverse(img, seed_bgr, hue_tol=12):
+    """Fingerprint the highlight from the pixels themselves, then undo it in one go.
+    Returns (new_image, info) or (None, message)."""
+    hsv = cv2.cvtColor(img, cv2.COLOR_BGR2HSV)
+    sh, ss = (int(v) for v in cv2.cvtColor(np.uint8([[seed_bgr]]), cv2.COLOR_BGR2HSV)[0, 0][:2])
+    if ss < 25:
+        return None, "That spot is not coloured. Click directly on the highlight."
+    dh = np.abs(hsv[:, :, 0].astype(int) - sh)
+    dh = np.minimum(dh, 180 - dh)
+    core = ((dh <= hue_tol) & (hsv[:, :, 1] >= max(25, int(ss * 0.35))) & (hsv[:, :, 2] > 40)).astype(np.uint8)
+    if core.sum() < 50:
+        return None, "No highlight found there. Try another spot or raise Tolerance."
+    ks = max(15, int(max(img.shape[:2]) / 120)) | 1
+    k = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (ks, ks))
+    region = cv2.morphologyEx(core, cv2.MORPH_CLOSE, k)            # also covers the text sitting inside the highlight
+    inner = cv2.erode(region, np.ones((5, 5), np.uint8)).astype(bool)
+    ring = cv2.dilate(region, k, iterations=2).astype(bool) & ~cv2.dilate(region, np.ones((5, 5), np.uint8)).astype(bool)
+    gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
+    if ring.sum() > 200:                                            # paper = brightest pixels just outside the highlight
+        g = gray[ring]
+        paper = np.median(img[ring][g >= np.percentile(g, 60)], axis=0)
+    else:
+        paper = np.array([255, 255, 255], np.float32)
+    paper = np.maximum(paper.astype(np.float32), 1)
+    hl = np.median(img[core.astype(bool)], axis=0).astype(np.float32)
+    ys, xs = np.where(region > 0)
+    y0, y1, x0, x1 = max(ys.min() - 4, 0), ys.max() + 5, max(xs.min() - 4, 0), xs.max() + 5
+    w = cv2.GaussianBlur(region.astype(np.float32), (7, 7), 0)
+    out = img.copy()
+    if inner.sum() == 0 or gray[inner].std() < 4:                   # nothing under it: just restore the paper colour
+        w3 = w[y0:y1, x0:x1, None]
+        out[y0:y1, x0:x1] = (img[y0:y1, x0:x1] * (1 - w3) + paper * w3).astype(np.uint8)
+        return out, {"blend": "normal", "opacity": 0.7, "hl": hl, "paper": paper,
+                     "text": "Nothing was hidden under that highlight, so it was painted back to the paper colour."}
+    gi = gray[inner]
+    td = np.median(img[inner][gi <= np.percentile(gi, 3)], axis=0).astype(np.float32)   # darkest pixels = the text
+    if td.mean() < 0.12 * paper.mean():                             # dark text stays dark: marker / multiply
+        blend, opacity = "multiply", 0.7
+        desc = "marker-style (multiply) highlight"
+    else:                                                           # text turned tinted: translucent layer
+        blend = "normal"
+        opacity = float(np.clip(1 - np.mean((hl - td) / paper), 0.05, 0.98))
+        desc = f"translucent highlight, about {opacity * 100:.0f}% opaque"
+    prm = layer_params(hl, paper, blend, opacity)
+    out[y0:y1, x0:x1] = rub_roi(img[y0:y1, x0:x1], w[y0:y1, x0:x1], blend, prm)
+    return out, {"blend": blend, "opacity": opacity, "hl": hl, "paper": paper,
+                 "text": f"Detected a {desc}; paper colour (BGR) {paper.astype(int).tolist()}. Reversed. "
+                         "If a tint is left, rub over it, or switch Translucent/Marker and try again."}
+
+
+def inspect_file(path):
+    """Report edit traces in a file and pull out any extra pictures hidden inside it."""
+    data = open(path, "rb").read()
+    lines = [f"File: {os.path.basename(path)}  ({len(data):,} bytes)"]
+    size = None
+    try:
+        im = Image.open(path)
+        size = im.size
+        lines.append(f"Format: {im.format}   size: {size[0]}x{size[1]}   mode: {im.mode}")
+        for key, val in im.getexif().items():
+            lines.append(f"EXIF {ExifTags.TAGS.get(key, key)}: {str(val)[:120]}")
+        for key, val in im.info.items():
+            if key not in ("exif", "icc_profile", "xmp", "dpi") and not isinstance(val, (bytes, tuple)):
+                lines.append(f"Info {key}: {str(val)[:160]}")
+    except Exception as ex:
+        lines.append(f"(Could not read metadata: {ex})")
+    xmp = re.search(rb"<x:xmpmeta.*?</x:xmpmeta>", data, re.S)
+    if xmp:
+        text = xmp.group(0).decode("utf-8", "ignore")
+        lines.append("XMP block found (editing software and history):")
+        for tag in ("CreatorTool", "softwareAgent", "action", "DerivedFrom", "OriginalDocumentID", "ModifyDate", "changed"):
+            for val in re.findall(tag + r"[=>\"']+([^<\"']+)", text)[:6]:
+                lines.append(f"  {tag}: {val.strip()[:100]}")
+    else:
+        lines.append("No XMP edit history in this file.")
+    blobs = []
+    jpg = [m.start() for m in re.finditer(b"\xff\xd8\xff", data)]
+    if data[:3] == b"\xff\xd8\xff":
+        jpg = jpg[1:]
+    for n, st in enumerate(jpg, 1):
+        en = data.find(b"\xff\xd9", st)
+        if en < 0:
+            continue
+        try:
+            t = Image.open(io.BytesIO(data[st:en + 2]))
+            t.load()
+        except Exception:
+            continue
+        if min(t.size) >= 32:
+            blobs.append((f"embedded_jpeg_{n}_{t.size[0]}x{t.size[1]}.jpg", data[st:en + 2]))
+    sig = b"\x89PNG\r\n\x1a\n"
+    png = [m.start() for m in re.finditer(re.escape(sig), data)]
+    if data[:8] == sig:
+        png = png[1:]
+    for n, st in enumerate(png, 1):
+        en = data.find(b"IEND", st)
+        if en > 0:
+            blobs.append((f"embedded_png_{n}.png", data[st:en + 8]))
+    if blobs:
+        lines.append(f"Found {len(blobs)} embedded picture(s). Compare them with the edited image: a thumbnail or "
+                     "preview made before the markup may show the content without the highlight.")
+    else:
+        lines.append("No extra embedded pictures. Messaging apps and social media usually strip this data, "
+                     "so ask for the original file from the sending device if you can.")
+    return "\n".join(lines), blobs
+
+
 class App:
     def __init__(self, root):
         self.root = root
@@ -171,11 +280,14 @@ class App:
         tk.Radiobutton(bar2, text="Marker (multiply)", variable=self.blend, value="multiply").pack(side="left")
         tk.Checkbutton(bar2, text="Enhance view (display only)", variable=self.enhance, command=self.redraw).pack(side="left", padx=6)
         tk.Button(bar2, text="Save enhanced...", command=lambda: self.save_file(True)).pack(side="left")
+        tk.Button(bar2, text="Inspect file...", command=self.inspect).pack(side="left", padx=3)
         bar3 = tk.Frame(root, padx=6, pady=0)
         bar3.pack(fill="x")
         for label, var, lo, hi in (("Removed per pass %", self.strength, 2, 40), ("Softness", self.soft, 0, 100), ("Opacity guess %", self.opacity, 30, 98)):
             tk.Label(bar3, text=label).pack(side="left")
             tk.Scale(bar3, from_=lo, to=hi, orient="horizontal", variable=var, length=110).pack(side="left", padx=(2, 10))
+        tk.Button(bar3, text="AUTO-REVERSE highlight", bg="#2f6fed", fg="white",
+                  command=lambda: self.start_pick("autorev")).pack(side="left", padx=6)
 
         self.canvas = tk.Canvas(root, bg="#2b2b2b", highlightthickness=0, cursor="crosshair")
         self.canvas.pack(fill="both", expand=True)
@@ -209,6 +321,7 @@ class App:
             return
         self.img, self.orig, self.history = img, img.copy(), []
         self.rub_orig = None
+        self.path = path
         self.status.config(text=f"Opened {path}")
         self.fit()
 
@@ -357,13 +470,50 @@ class App:
         self.img = self.orig.copy()
         self.redraw()
 
+    # ---------- auto-reverse and file inspection ----------
+    def autorev(self, e):
+        x, y = self.to_img(e.x, e.y)
+        seed = np.median(self.img[max(y - 2, 0):y + 3, max(x - 2, 0):x + 3].reshape(-1, 3), axis=0).astype(np.uint8)
+        out, info = auto_reverse(self.img, seed, self.tol.get())
+        self.mode.set("rub")
+        if out is None:
+            self.status.config(text=info)
+            return
+        self.push()
+        self.img = out
+        self.hl, self.paper = info["hl"], info["paper"]
+        self.blend.set(info["blend"])
+        self.opacity.set(int(info["opacity"] * 100))
+        self.redraw()
+        self.status.config(text=info["text"])
+
+    def inspect(self):
+        path = getattr(self, "path", None)
+        if not path:
+            messagebox.showinfo("Inspect", "Open an image file first.")
+            return
+        report, blobs = inspect_file(path)
+        if blobs:
+            folder = os.path.splitext(path)[0] + "_embedded"
+            os.makedirs(folder, exist_ok=True)
+            for name, blob in blobs:
+                with open(os.path.join(folder, name), "wb") as f:
+                    f.write(blob)
+            report += f"\n\nSaved to this folder:\n{folder}"
+        win = tk.Toplevel(self.root)
+        win.title("File inspection")
+        box = tk.Text(win, width=100, height=30, wrap="word")
+        box.pack(fill="both", expand=True)
+        box.insert("1.0", report)
+
     # ---------- rub to reveal ----------
     def start_pick(self, which):
         if self.img is None:
             return
         self.mode.set(which)
-        self.status.config(text="Click a plain part of the HIGHLIGHT (no text on it)." if which == "pick_hl"
-                           else "Click clean background next to the highlight (skip this if the page is white).")
+        self.status.config(text={"pick_hl": "Click a plain part of the HIGHLIGHT (no text on it).",
+                                 "pick_paper": "Click clean background next to the highlight (skip this if the page is white).",
+                                 "autorev": "Click anywhere on the highlight. The app works out the brush type and reverses it."}[which])
 
     def pick(self, e, which):
         x, y = self.to_img(e.x, e.y)
@@ -439,6 +589,9 @@ class App:
         if self.img is None or self.show_orig:
             return
         m = self.mode.get()
+        if m == "autorev":
+            self.autorev(e)
+            return
         if m in ("pick_hl", "pick_paper"):
             self.pick(e, "hl" if m == "pick_hl" else "paper")
             return
