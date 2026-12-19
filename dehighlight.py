@@ -18,11 +18,17 @@ Batch: click a highlight once (Auto Highlight), then Batch folder... cleans a wh
 
 Keys: Ctrl+O open, Ctrl+S save, Ctrl+Z undo
 """
+import csv
+import hashlib
 import io
 import math
 import os
 import re
+import sys
+import threading
 import time
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from datetime import datetime, timezone
 import tkinter as tk
 from tkinter import filedialog, messagebox
 
@@ -135,7 +141,7 @@ def auto_reverse(img, seed_bgr, hue_tol=12):
         return None, "No highlight found there. Click a plain part of the highlight, or raise Tolerance."
     ks = max(15, int(max(img.shape[:2]) / 120)) | 1
     k = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (ks, ks))
-    region = cv2.morphologyEx(core, cv2.MORPH_CLOSE, k)            # also covers the text sitting inside the highlight
+    region = fill_small_holes(cv2.morphologyEx(core, cv2.MORPH_CLOSE, k), 25 * ks * ks)   # also covers the text sitting inside the highlight
     inner = cv2.erode(region, np.ones((5, 5), np.uint8)).astype(bool)
     ring = cv2.dilate(region, k, iterations=2).astype(bool) & ~cv2.dilate(region, np.ones((5, 5), np.uint8)).astype(bool)
     gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
@@ -228,6 +234,264 @@ def inspect_file(path):
     return "\n".join(lines), blobs
 
 
+def fill_small_holes(region, max_area):
+    """Fill small enclosed gaps in the mask (the inside of letters such as e, o, b, p)."""
+    inv = (region == 0).astype(np.uint8)
+    n, lbl, stats, _ = cv2.connectedComponentsWithStats(inv, connectivity=4)
+    h, w = region.shape
+    out = region.copy()
+    for i in range(1, n):
+        x, y, bw, bh, area = stats[i]
+        if area <= max_area and x > 0 and y > 0 and x + bw < w and y + bh < h:
+            out[y:y + bh, x:x + bw][lbl[y:y + bh, x:x + bw] == i] = 1
+    return out
+
+
+def select_region(img, seed_bgr, tol):
+    """Find the highlighted area (any colour) around a clicked colour. Returns (region, error)."""
+    lab = cv2.cvtColor(img, cv2.COLOR_BGR2LAB).astype(np.float32)
+    sl = cv2.cvtColor(np.uint8([[seed_bgr]]), cv2.COLOR_BGR2LAB)[0, 0].astype(np.float32)
+    d = lab - sl
+    d[:, :, 0] *= 100 / 255
+    core = (np.sqrt((d ** 2).sum(axis=2)) <= 4 + 0.8 * tol).astype(np.uint8)
+    del lab, d
+    if core.mean() > 0.7:
+        return None, "That looks like the page background, not the highlight. Click the highlight itself, or lower Tolerance."
+    if sl[0] * 100 / 255 >= 90 and np.hypot(sl[1] - 128, sl[2] - 128) < 10 and core.mean() > 0.25:
+        return None, "That is plain white paper, not a highlight. Click the highlight itself."
+    opened = cv2.morphologyEx(core, cv2.MORPH_OPEN, np.ones((3, 3), np.uint8))
+    n_lab, lbl, stats, _ = cv2.connectedComponentsWithStats(opened, connectivity=8)
+    big = [i for i in range(1, n_lab) if stats[i, cv2.CC_STAT_AREA] >= max(150, 0.0005 * core.size)]
+    core = core & cv2.dilate(np.isin(lbl, big).astype(np.uint8), np.ones((5, 5), np.uint8))
+    if core.sum() < 50:
+        return None, "No highlight found there. Click a plain part of the highlight, or raise Tolerance."
+    ks = max(15, int(max(img.shape[:2]) / 120)) | 1
+    region = cv2.morphologyEx(core, cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (ks, ks)))
+    return fill_small_holes(region, 25 * ks * ks), None
+
+
+def line_fit(img, region):
+    """Inside a highlight every pixel is a mix of 'background colour' and 'text colour', so the pixels lie
+    along one line in colour space. Find that line (principal axis) and how much signal sits along it."""
+    inner = cv2.erode(region, np.ones((3, 3), np.uint8)).astype(bool)
+    px = img[inner].astype(np.float32)
+    if len(px) < 200:
+        return None
+    mu = px.mean(axis=0)
+    vals, vecs = np.linalg.eigh(np.cov((px - mu).T))
+    axis = vecs[:, -1]
+    if axis.sum() < 0:
+        axis = -axis                                    # point towards brighter
+    t = (px - mu) @ axis
+    bg = float(np.median(t))                            # most pixels are background
+    lo = float(np.percentile(t, 0.5))                   # the text end of the line
+    noise = float(1.4826 * np.median(np.abs(t[t >= bg] - bg)) + 0.5)
+    return {"mu": mu, "axis": axis, "bg": bg, "lo": lo, "noise": noise, "snr": (bg - lo) / noise,
+            "ratio": float(vals[-1] / max(vals[-2], 1e-6)), "px": px, "n": len(px)}
+
+
+def reveal_region(img, region, fit, strength=1.0):
+    """Stretch along the fitted line: text becomes black, background white, whatever the brush was."""
+    ys, xs = np.where(region > 0)
+    y0, y1, x0, x1 = max(ys.min() - 4, 0), ys.max() + 5, max(xs.min() - 4, 0), xs.max() + 5
+    roi = img[y0:y1, x0:x1].astype(np.float32)
+    t = (roi - fit["mu"]) @ fit["axis"]
+    s = np.clip((t - fit["lo"]) / max(fit["bg"] - fit["lo"], 1.0), 0, 1)
+    rev = np.repeat((s * 255)[..., None], 3, axis=2)
+    rd = cv2.dilate(region, np.ones((5, 5), np.uint8))            # include the soft edge pixels of the band
+    w = (cv2.GaussianBlur(rd.astype(np.float32), (7, 7), 0)[y0:y1, x0:x1] * strength)[..., None]
+    out = img.copy()
+    out[y0:y1, x0:x1] = (roi * (1 - w) + rev * w).astype(np.uint8)
+    return out
+
+
+def diagnose_text(img, region, fit, path=None):
+    n = int((region > 0).sum())
+    lines = ["DEHIGHLIGHT DIAGNOSIS (numbers only, no image content)",
+             f"Image: {img.shape[1]}x{img.shape[0]}" + (f", file type {os.path.splitext(path)[1].lower()}" if path else ""),
+             f"Selected highlight area: {n:,} pixels ({100 * n / region.size:.1f}% of the image)"]
+    if fit is None:
+        return "\n".join(lines + ["Too few pixels inside the area to analyse. Raise Tolerance and try again."])
+    px = fit["px"]
+    uniq = len(np.unique(px.astype(np.uint8).reshape(-1, 3).dot(np.array([65536, 256, 1], np.int64))))
+    for i, name in enumerate("BGR"):
+        c = px[:, i]
+        lines.append(f"Channel {name}: darkest 1% {np.percentile(c, 1):.0f} | median {np.median(c):.0f} | brightest 1% {np.percentile(c, 99):.0f}")
+    lines += [f"Distinct colours inside the area: {uniq:,}",
+              f"Line-fit quality (1st / 2nd axis): {fit['ratio']:.1f}  (high = pixels really are a text/background mix)",
+              f"Text signal along the line: {fit['bg'] - fit['lo']:.1f} levels",
+              f"Background noise: {fit['noise']:.1f} levels",
+              f"Signal-to-noise: {fit['snr']:.1f}"]
+    s = fit["snr"]
+    if s < 2:
+        lines.append("VERDICT: no separable text signal. The highlight is effectively solid, or compression erased the difference.")
+    elif s < 6:
+        lines.append("VERDICT: weak signal. Reveal will work but look noisy. Use Enhance view and rub gently.")
+    else:
+        lines.append("VERDICT: good signal. Reveal should bring the text out clearly.")
+    return "\n".join(lines)
+
+
+def discover_seeds(img, max_seeds=4):
+    """Find colours that fill large flat areas other than the page background (no click needed)."""
+    scale = 800 / max(img.shape[:2])
+    small = cv2.resize(img, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA) if scale < 1 else img
+    lab = cv2.cvtColor(small, cv2.COLOR_BGR2LAB).astype(np.float32)
+    lab[:, :, 0] *= 100 / 255
+    lab, bgr = lab.reshape(-1, 3), small.reshape(-1, 3)
+    left = np.ones(len(lab), bool)
+    seeds, first = [], True
+    for _ in range(max_seeds + 3):
+        if left.sum() < 0.004 * len(lab):
+            break
+        q = np.floor(lab[left] / 8).astype(np.int32)
+        key = q[:, 0] * 1024 + (q[:, 1] + 16) * 32 + (q[:, 2] + 16)
+        vals, counts = np.unique(key, return_counts=True)
+        top = vals[counts.argmax()]
+        idx = np.where(left)[0][key == top]
+        centre = np.median(lab[idx], axis=0)
+        members = np.sqrt(((lab - centre) ** 2).sum(axis=1)) <= 10
+        frac = (members & left).sum() / len(lab)
+        left &= ~members
+        if first:                                   # the biggest colour is the page background
+            first = False
+            continue
+        if frac >= 0.004:
+            seeds.append(np.median(bgr[idx], axis=0).astype(np.uint8))
+        if len(seeds) >= max_seeds:
+            break
+    return seeds
+
+
+def process_image(img, seeds, tol, strength, method):
+    """Reveal every highlight found for the given seed colours. Returns (image, regions, best_fit, notes)."""
+    out, regions, best, notes = img, 0, None, []
+    for seed in seeds:
+        if method == "reverse":
+            res, info = auto_reverse(out, seed, tol)
+            if res is None:
+                notes.append(info[:40])
+                continue
+            out, regions = res, regions + 1
+            continue
+        region, err = select_region(out, seed, tol)
+        if region is None:
+            notes.append(err[:40])
+            continue
+        fit = line_fit(out, region)
+        if fit is None or fit["snr"] < 2:
+            notes.append("no text signal")
+            continue
+        out = reveal_region(out, region, fit, strength)
+        regions += 1
+        if best is None or fit["snr"] > best["snr"]:
+            best = fit
+    return out, regions, best, notes
+
+
+def _sha(path):
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def _thumb(img, changed_box=None, width=520):
+    if changed_box is not None:
+        y0, y1, x0, x1 = changed_box
+        img = img[max(y0 - 20, 0):y1 + 20, max(x0 - 20, 0):x1 + 20]
+    sc = width / img.shape[1]
+    return cv2.resize(img, (width, max(int(img.shape[0] * sc), 1)), interpolation=cv2.INTER_AREA)
+
+
+def batch_run(folder, seed=None, tol=12, strength=1.0, method="reveal", progress=None, workers=None):
+    """Process every image in a folder. Originals are never touched. Writes a CSV report with SHA-256
+    fingerprints of every input and output, and review sheets (before | after) for quick checking."""
+    exts = (".png", ".jpg", ".jpeg", ".bmp", ".webp")
+    files = sorted(f for f in os.listdir(folder) if f.lower().endswith(exts))
+    outdir = os.path.join(folder, "dehighlighted")
+    os.makedirs(outdir, exist_ok=True)
+
+    def work(name):
+        path = os.path.join(folder, name)
+        img = cv2.imdecode(np.fromfile(path, np.uint8), cv2.IMREAD_COLOR)
+        row = {"file": name, "status": "unreadable", "regions": 0, "signal": "", "noise": "", "snr": "", "notes": "",
+               "input_sha256": _sha(path), "output_file": "", "output_sha256": "",
+               "processed_utc": datetime.now(timezone.utc).isoformat(timespec="seconds"), "method": method}
+        if img is None:
+            return row, None
+        seeds = [seed] if seed is not None else discover_seeds(img)
+        out, n, fit, notes = process_image(img, seeds, tol, strength, method)
+        if n == 0 and seed is not None:
+            out, n, fit, more = process_image(img, discover_seeds(img), tol, strength, method)
+            notes = notes + ["auto-fallback"] + more
+        row["notes"] = "; ".join(sorted(set(notes)))
+        if n == 0:
+            row["status"] = "NO HIGHLIGHT REVEALED - check by hand"
+            return row, (_thumb(img), None)
+        diff = np.where((out != img).any(axis=2))
+        box = (diff[0].min(), diff[0].max(), diff[1].min(), diff[1].max())
+        target = os.path.join(outdir, os.path.splitext(name)[0] + "_dehighlighted.png")
+        cv2.imencode(".png", out)[1].tofile(target)
+        row.update(status="revealed" if (fit is None or fit["snr"] >= 6) else "revealed (weak signal)", regions=n,
+                   output_file=os.path.basename(target), output_sha256=_sha(target))
+        if fit is not None:
+            row.update(signal=round(fit["bg"] - fit["lo"], 1), noise=round(fit["noise"], 1), snr=round(fit["snr"], 1))
+        return row, (_thumb(img, box), _thumb(out, box))
+
+    rows, thumbs = [], {}
+    with ThreadPoolExecutor(max_workers=workers or min(4, os.cpu_count() or 2)) as pool:
+        futs = {pool.submit(work, f): f for f in files}
+        for i, fu in enumerate(as_completed(futs), 1):
+            row, th = fu.result()
+            rows.append(row)
+            thumbs[row["file"]] = th
+            if progress:
+                progress(i, len(files), row["file"])
+    rows.sort(key=lambda r: r["file"])
+    with open(os.path.join(outdir, "report.csv"), "w", newline="", encoding="utf-8") as f:
+        wr = csv.DictWriter(f, fieldnames=list(rows[0].keys()) if rows else ["file"])
+        wr.writeheader()
+        wr.writerows(rows)
+    shown = [(r["file"], r["status"], thumbs[r["file"]]) for r in rows if thumbs.get(r["file"])]
+    for page in range(0, len(shown), 8):
+        strips = []
+        for fname, status, (a, b) in shown[page:page + 8]:
+            h = max(a.shape[0], b.shape[0] if b is not None else 0)
+            blank = np.full((h, 520, 3), 40, np.uint8)
+            left, right = blank.copy(), blank.copy()
+            left[:a.shape[0]] = a
+            if b is not None:
+                right[:b.shape[0]] = b
+            strip = np.hstack([left, np.full((h, 6, 3), 255, np.uint8), right])
+            cv2.putText(strip, f"{fname}  [{status}]", (8, 18), cv2.FONT_HERSHEY_SIMPLEX, 0.55, (0, 0, 255), 2)
+            strips.append(strip)
+        sheet = np.vstack(strips)
+        cv2.imencode(".jpg", sheet, [cv2.IMWRITE_JPEG_QUALITY, 85])[1].tofile(os.path.join(outdir, f"review_{page // 8 + 1}.jpg"))
+    return rows
+
+
+def cli(argv):
+    """python dehighlight.py batch FOLDER [--colour R,G,B] [--tol 12] [--strength 100] [--method reveal|reverse]"""
+    import argparse
+    p = argparse.ArgumentParser(prog="dehighlight batch")
+    p.add_argument("folder")
+    p.add_argument("--colour", help="highlight colour as R,G,B (otherwise highlights are found automatically)")
+    p.add_argument("--tol", type=int, default=12)
+    p.add_argument("--strength", type=int, default=100)
+    p.add_argument("--method", choices=["reveal", "reverse"], default="reveal")
+    a = p.parse_args(argv)
+    seed = np.array(a.colour.split(",")[::-1], np.uint8) if a.colour else None
+    t0 = time.time()
+    rows = batch_run(a.folder, seed, a.tol, a.strength / 100, a.method,
+                     progress=lambda i, n, f: print(f"[{i}/{n}] {f}", flush=True))
+    ok = sum(r["status"].startswith("revealed") for r in rows)
+    print(f"\nDone in {time.time() - t0:.1f}s: {ok} revealed, {len(rows) - ok} need a look. "
+          f"Results, report.csv and review sheets are in {os.path.join(a.folder, 'dehighlighted')}")
+    return 0
+
+
 class App:
     def __init__(self, root):
         self.root = root
@@ -254,6 +518,7 @@ class App:
         self.opacity = tk.IntVar(value=70)      # guess of highlight thickness (translucent mode)
         self.blend = tk.StringVar(value="normal")
         self.enhance = tk.BooleanVar(value=True)
+        self.rstr = tk.IntVar(value=100)       # how strongly REVEAL replaces the original
         self.hl = None                          # picked highlight colour (BGR)
         self.paper = np.array([255, 255, 255], np.float32)
         self.rub_base = self.rub_acc = self.rub_prm = self.rub_img0 = self.rub_rem0 = None
@@ -270,7 +535,7 @@ class App:
         tk.Button(bar, text="Undo", command=self.undo).pack(side="left", padx=2)
         tk.Button(bar, text="Reset", command=self.reset).pack(side="left", padx=2)
         tk.Button(bar, text="Fit", command=self.fit).pack(side="left", padx=2)
-        tk.Button(bar, text="Batch folder...", command=self.batch).pack(side="left", padx=2)
+        tk.Button(bar, text="Batch (smart)...", command=self.batch_smart).pack(side="left", padx=2)
         cmp_btn = tk.Button(bar, text="Hold: Original")
         cmp_btn.pack(side="left", padx=2)
         cmp_btn.bind("<ButtonPress-1>", lambda e: self.set_orig(True))
@@ -295,11 +560,14 @@ class App:
         tk.Button(bar2, text="Inspect file...", command=self.inspect).pack(side="left", padx=3)
         bar3 = tk.Frame(root, padx=6, pady=0)
         bar3.pack(fill="x")
-        for label, var, lo, hi in (("Removed per pass %", self.strength, 2, 40), ("Softness", self.soft, 0, 100), ("Opacity guess %", self.opacity, 30, 98)):
+        for label, var, lo, hi in (("Removed per pass %", self.strength, 2, 40), ("Softness", self.soft, 0, 100), ("Opacity guess %", self.opacity, 30, 98), ("Reveal strength %", self.rstr, 20, 100)):
             tk.Label(bar3, text=label).pack(side="left")
             tk.Scale(bar3, from_=lo, to=hi, orient="horizontal", variable=var, length=110).pack(side="left", padx=(2, 10))
         tk.Button(bar3, text="AUTO-REVERSE highlight", bg="#2f6fed", fg="white",
                   command=lambda: self.start_pick("autorev")).pack(side="left", padx=6)
+        tk.Button(bar3, text="REVEAL (model-free)", bg="#1f9d55", fg="white",
+                  command=lambda: self.start_pick("reveal")).pack(side="left", padx=3)
+        tk.Button(bar3, text="Diagnose highlight", command=lambda: self.start_pick("diag")).pack(side="left", padx=3)
 
         self.canvas = tk.Canvas(root, bg="#2b2b2b", highlightthickness=0, cursor="crosshair")
         self.canvas.pack(fill="both", expand=True)
@@ -348,6 +616,34 @@ class App:
         if ok:
             buf.tofile(path)
             self.status.config(text=f"Saved {path}")
+
+    def batch_smart(self):
+        folder = filedialog.askdirectory(title="Choose the folder of photos or screenshots")
+        if not folder:
+            return
+        seed = None
+        if self.hl is not None and messagebox.askyesno(
+                "Batch", "Use the highlight colour you picked?\n\nYes = that colour only (fastest, safest).\n"
+                         "No = let the app find highlights in each photo by itself."):
+            seed = self.hl.astype(np.uint8)
+        self.status.config(text="Batch running...")
+
+        def job():
+            rows = batch_run(folder, seed, self.tol.get(), self.rstr.get() / 100, "reveal",
+                             progress=lambda i, n, f: self.root.after(0, lambda: self.status.config(text=f"Batch {i}/{n}: {f}")))
+            self.root.after(0, lambda: self.batch_done(folder, rows))
+        threading.Thread(target=job, daemon=True).start()
+
+    def batch_done(self, folder, rows):
+        ok = sum(r["status"].startswith("revealed") for r in rows)
+        out = os.path.join(folder, "dehighlighted")
+        self.status.config(text=f"Batch done: {ok} revealed, {len(rows) - ok} need a look.")
+        messagebox.showinfo("Batch finished", f"{ok} of {len(rows)} photos revealed.\n{len(rows) - ok} need a look "
+                            f"(see report.csv and the review_*.jpg sheets).\n\nSaved in:\n{out}\nYour originals were not changed.")
+        try:
+            os.startfile(out)
+        except Exception:
+            pass
 
     def batch(self):
         """Apply Auto Highlight (last clicked colour + current tolerance) to a whole folder."""
@@ -518,6 +814,37 @@ class App:
         box.pack(fill="both", expand=True)
         box.insert("1.0", report)
 
+    def reveal(self, e, diagnose=False):
+        x, y = self.to_img(e.x, e.y)
+        seed = np.median(self.img[max(y - 2, 0):y + 3, max(x - 2, 0):x + 3].reshape(-1, 3), axis=0).astype(np.uint8)
+        region, err = select_region(self.img, seed, self.tol.get())
+        self.mode.set("rub")
+        if region is None:
+            self.status.config(text=err)
+            return
+        fit = line_fit(self.img, region)
+        if diagnose:
+            report = diagnose_text(self.img, region, fit, getattr(self, "path", None))
+            win = tk.Toplevel(self.root)
+            win.title("Diagnosis (select all, copy, paste to Claude)")
+            box = tk.Text(win, width=100, height=18, wrap="word")
+            box.pack(fill="both", expand=True)
+            box.insert("1.0", report)
+            self.status.config(text="Diagnosis ready. Copy the text and send it.")
+            return
+        if fit is None:
+            self.status.config(text="That area is too small to analyse. Raise Tolerance and try again.")
+            return
+        if fit["snr"] < 2:
+            self.status.config(text=f"No separable text signal ({fit['bg'] - fit['lo']:.1f} levels vs noise {fit['noise']:.1f}). "
+                                    "Press Diagnose highlight and send me the numbers.")
+            return
+        self.push()
+        self.img = reveal_region(self.img, region, fit, self.rstr.get() / 100)
+        self.redraw()
+        self.status.config(text=f"Revealed: text signal {fit['bg'] - fit['lo']:.0f} levels over noise {fit['noise']:.1f}. "
+                                "Too harsh? Undo, lower Reveal strength, and click again.")
+
     # ---------- rub to reveal ----------
     def start_pick(self, which):
         if self.img is None:
@@ -525,7 +852,9 @@ class App:
         self.mode.set(which)
         self.status.config(text={"pick_hl": "Click a plain part of the HIGHLIGHT (no text on it).",
                                  "pick_paper": "Click clean background next to the highlight (skip this if the page is white).",
-                                 "autorev": "Click anywhere on the highlight. The app works out the brush type and reverses it."}[which])
+                                 "autorev": "Click anywhere on the highlight. The app works out the brush type and reverses it.",
+                                 "reveal": "Click a plain part of the highlight. The app finds the text/background line and stretches it.",
+                                 "diag": "Click a plain part of the highlight to measure how much text signal it holds."}[which])
 
     def pick(self, e, which):
         x, y = self.to_img(e.x, e.y)
@@ -604,6 +933,9 @@ class App:
         if m == "autorev":
             self.autorev(e)
             return
+        if m in ("reveal", "diag"):
+            self.reveal(e, m == "diag")
+            return
         if m in ("pick_hl", "pick_paper"):
             self.pick(e, "hl" if m == "pick_hl" else "paper")
             return
@@ -658,6 +990,8 @@ class App:
 
 
 if __name__ == "__main__":
+    if len(sys.argv) > 1 and sys.argv[1] == "batch":
+        raise SystemExit(cli(sys.argv[2:]))
     root = tk.Tk()
     App(root)
     root.mainloop()
