@@ -272,7 +272,7 @@ def select_region(img, seed_bgr, tol):
 
 def line_fit(img, region):
     """Inside a highlight every pixel is a mix of 'background colour' and 'text colour', so the pixels lie
-    along one line in colour space. Find that line (principal axis) and how much signal sits along it."""
+    along one line in colour space. Find that line (principal axis) and how much real text signal sits along it."""
     inner = cv2.erode(region, np.ones((3, 3), np.uint8)).astype(bool)
     px = img[inner].astype(np.float32)
     if len(px) < 200:
@@ -285,8 +285,17 @@ def line_fit(img, region):
     t = (px - mu) @ axis
     bg = float(np.median(t))                            # most pixels are background
     lo = float(np.percentile(t, 0.5))                   # the text end of the line
-    noise = float(1.4826 * np.median(np.abs(t[t >= bg] - bg)) + 0.5)
-    return {"mu": mu, "axis": axis, "bg": bg, "lo": lo, "noise": noise, "snr": (bg - lo) / noise,
+    ys, xs = np.where(inner)
+    y0, y1, x0, x1 = ys.min(), ys.max() + 1, xs.min(), xs.max() + 1
+    tm = (img[y0:y1, x0:x1].astype(np.float32) - mu) @ axis
+    mk = inner[y0:y1, x0:x1]
+    diffs = np.abs(tm[:, 1:] - tm[:, :-1])[mk[:, 1:] & mk[:, :-1]]      # neighbour differences: robust to text edges
+    noise = float(1.4826 * np.median(diffs) / np.sqrt(2) + 0.3) if diffs.size else 1.0
+    sd = float(t.std())
+    skew = float(((t - t.mean()) ** 3).mean() / (sd ** 3 + 1e-9))        # real text pulls the pixels to one side
+    signal = bg - lo
+    return {"mu": mu, "axis": axis, "bg": bg, "lo": lo, "noise": noise, "snr": signal / noise, "skew": skew,
+            "ok": bool(signal >= 12 and skew <= -0.5 and signal / noise >= 5),
             "ratio": float(vals[-1] / max(vals[-2], 1e-6)), "px": px, "n": len(px)}
 
 
@@ -321,11 +330,12 @@ def diagnose_text(img, region, fit, path=None):
               f"Line-fit quality (1st / 2nd axis): {fit['ratio']:.1f}  (high = pixels really are a text/background mix)",
               f"Text signal along the line: {fit['bg'] - fit['lo']:.1f} levels",
               f"Background noise: {fit['noise']:.1f} levels",
-              f"Signal-to-noise: {fit['snr']:.1f}"]
+              f"Signal-to-noise: {fit['snr']:.1f}",
+              f"Text-tail skew: {fit['skew']:.2f}  (real text makes this clearly negative; noise sits near 0)"]
     s = fit["snr"]
-    if s < 2:
+    if not fit["ok"]:
         lines.append("VERDICT: no separable text signal. The highlight is effectively solid, or compression erased the difference.")
-    elif s < 6:
+    elif s < 15:
         lines.append("VERDICT: weak signal. Reveal will work but look noisy. Use Enhance view and rub gently.")
     else:
         lines.append("VERDICT: good signal. Reveal should bring the text out clearly.")
@@ -379,7 +389,7 @@ def process_image(img, seeds, tol, strength, method):
             notes.append(err[:40])
             continue
         fit = line_fit(out, region)
-        if fit is None or fit["snr"] < 2:
+        if fit is None or not fit["ok"]:
             notes.append("no text signal")
             continue
         out = reveal_region(out, region, fit, strength)
@@ -434,7 +444,7 @@ def batch_run(folder, seed=None, tol=12, strength=1.0, method="reveal", progress
         box = (diff[0].min(), diff[0].max(), diff[1].min(), diff[1].max())
         target = os.path.join(outdir, os.path.splitext(name)[0] + "_dehighlighted.png")
         cv2.imencode(".png", out)[1].tofile(target)
-        row.update(status="revealed" if (fit is None or fit["snr"] >= 6) else "revealed (weak signal)", regions=n,
+        row.update(status="revealed" if (fit is None or fit["snr"] >= 15) else "revealed (weak signal)", regions=n,
                    output_file=os.path.basename(target), output_sha256=_sha(target))
         if fit is not None:
             row.update(signal=round(fit["bg"] - fit["lo"], 1), noise=round(fit["noise"], 1), snr=round(fit["snr"], 1))
@@ -835,7 +845,7 @@ class App:
         if fit is None:
             self.status.config(text="That area is too small to analyse. Raise Tolerance and try again.")
             return
-        if fit["snr"] < 2:
+        if not fit["ok"]:
             self.status.config(text=f"No separable text signal ({fit['bg'] - fit['lo']:.1f} levels vs noise {fit['noise']:.1f}). "
                                     "Press Diagnose highlight and send me the numbers.")
             return

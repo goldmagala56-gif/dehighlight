@@ -374,8 +374,11 @@ function lineFit(d,w,h,region){ // every pixel in the highlight is a mix of back
   const tr=a+e+g,c2=a*e-b*b+a*g-cc*cc+e*g-f*f,s2=tr-l1,q2=c2-l1*s2,l2=(s2+Math.sqrt(Math.max(s2*s2-4*q2,0)))/2;
   const t=new Float32Array(c);let j=0;
   for(let i=0;i<n;i++)if(inner[i]){const k=i*4;t[j++]=(d[k]-m0)*v[0]+(d[k+1]-m1)*v[1]+(d[k+2]-m2)*v[2]}
-  t.sort();const bg=t[c>>1],lo=t[Math.floor(c*.005)],noise=1.4826*(t[Math.floor(c*.75)]-bg)+.5;
-  return{mu:[m0,m1,m2],axis:v,bg,lo,noise,snr:(bg-lo)/noise,ratio:l1/Math.max(l2,1e-6),c,inner}}
+  let tm=0,mm2=0,mm3=0;for(let q=0;q<c;q++)tm+=t[q];tm/=c;for(let q=0;q<c;q++){const e=t[q]-tm;mm2+=e*e;mm3+=e*e*e}mm2/=c;mm3/=c;const skew=mm3/(Math.pow(mm2,1.5)+1e-9);
+  t.sort();const bg=t[c>>1],lo=t[Math.floor(c*.005)],hb=new Uint32Array(1024);let hn=0; // noise from neighbouring-pixel differences (robust to text edges)
+  for(let i=0;i<n-1;i++)if(inner[i]&&inner[i+1]&&(i+1)%w!==0){const k=i*4,p1=(d[k]-m0)*v[0]+(d[k+1]-m1)*v[1]+(d[k+2]-m2)*v[2],p2=(d[k+4]-m0)*v[0]+(d[k+5]-m1)*v[1]+(d[k+6]-m2)*v[2];hb[Math.min(1023,Math.floor(Math.abs(p1-p2)*4))]++;hn++}
+  const noise=hn?1.4826*(medOf(hb,hn,.5)/4)/Math.SQRT2+.3:1,sg=bg-lo;
+  return{mu:[m0,m1,m2],axis:v,bg,lo,noise,snr:sg/noise,skew,ok:sg>=12&&skew<=-.5&&sg/noise>=5,ratio:l1/Math.max(l2,1e-6),c,inner}}
 function revealCore(d,w,h,region,fit,st){ // stretch along the line: text -> black, background -> white
   const n=w*h,wt=boxcount(dil(region,w,h,5),w,h,5),[m0,m1,m2]=fit.mu,[a0,a1,a2]=fit.axis,den=Math.max(fit.bg-fit.lo,1);
   for(let i=0;i<n;i++){const q=wt[i];if(!q)continue;const k=i*4,t=(d[k]-m0)*a0+(d[k+1]-m1)*a1+(d[k+2]-m2)*a2,s=Math.min(Math.max((t-fit.lo)/den,0),1)*255,u=q/25*st;
@@ -430,9 +433,9 @@ function diagText(d,w,h,region,fit){
     const wd=key>>5,bt=1<<(key&31);if(!(bits[wd]&bt)){bits[wd]|=bt;u++}}
   ['R','G','B'].forEach((nm,i)=>L.push('Channel '+nm+': darkest 1% '+medOf(hs[i],fit.c,.01)+' | median '+medOf(hs[i],fit.c,.5)+' | brightest 1% '+medOf(hs[i],fit.c,.99)));
   L.push('Distinct colours inside the area: '+u.toLocaleString(),'Line-fit quality (1st / 2nd axis): '+fit.ratio.toFixed(1)+'  (high = pixels really are a text/background mix)',
-    'Text signal along the line: '+(fit.bg-fit.lo).toFixed(1)+' levels','Background noise: '+fit.noise.toFixed(1)+' levels','Signal-to-noise: '+fit.snr.toFixed(1));
-  L.push(fit.snr<2?'VERDICT: no separable text signal. The highlight is effectively solid, or compression erased the difference.':
-    fit.snr<6?'VERDICT: weak signal. Reveal will work but look noisy. Use Rub gently.':'VERDICT: good signal. Reveal should bring the text out clearly.');
+    'Text signal along the line: '+(fit.bg-fit.lo).toFixed(1)+' levels','Background noise: '+fit.noise.toFixed(1)+' levels','Signal-to-noise: '+fit.snr.toFixed(1),'Text-tail skew: '+fit.skew.toFixed(2)+'  (real text makes this clearly negative; noise sits near 0)');
+  L.push(!fit.ok?'VERDICT: no separable text signal. The highlight is effectively solid, or compression erased the difference.':
+    fit.snr<15?'VERDICT: weak signal. Reveal will work but look noisy. Use Rub gently.':'VERDICT: good signal. Reveal should bring the text out clearly.');
   return L.join('\n')}
 function showDiag(t){$('dtx').value=t;$('dlg').hidden=false;$('dsh').hidden=!navigator.share}
 $('dcl').onclick=()=>$('dlg').hidden=true;
@@ -443,7 +446,7 @@ function applyRvl(x,y,diag){run(()=>{
   const fit=lineFit(cur.data,W,H,r.region);
   if(diag){showDiag(diagText(cur.data,W,H,r.region,fit));return 'Diagnosis ready.'}
   if(!fit)return 'That area is too small to analyse. Widen the colour range and try again.';
-  if(fit.snr<2)return 'No separable text signal ('+(fit.bg-fit.lo).toFixed(1)+' levels vs noise '+fit.noise.toFixed(1)+'). Try Diagnose and send me the numbers.';
+  if(!fit.ok)return 'No separable text signal ('+(fit.bg-fit.lo).toFixed(1)+' levels vs noise '+fit.noise.toFixed(1)+'). Try Diagnose and send me the numbers.';
   const work=new Uint8ClampedArray(cur.data);revealCore(work,W,H,r.region,fit,+$('rvs').value/100);snap();cur.data.set(work);commit();
   return 'Revealed: text signal '+Math.round(fit.bg-fit.lo)+' levels over noise '+fit.noise.toFixed(1)+'. Too harsh? Undo and lower Strength.';
 })}
