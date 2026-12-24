@@ -2,12 +2,17 @@
    Load AFTER the main <script> in index.html. */
 (() => {
   const VIEWS = ['combined', 'red', 'green', 'blue', 'fine detail'];
-  let view = 0, lastBox = null;
+  let view = 0, lastBox = null, raw = null, mine = null;
 
   const btn = document.createElement('button');
   btn.textContent = 'Deep reveal';
   btn.className = 'primary';
   $('boxp').prepend(btn);
+  const row = document.createElement('div');
+  row.className = 'sl';
+  row.innerHTML = '<span>Darkness</span><input type="range" min="1" max="12" step="0.5" value="2">';
+  btn.after(row);
+  const dark = row.querySelector('input');
 
   // Spread the darkest..brightest values over 0..255
   function stretch(v) {
@@ -17,6 +22,26 @@
     const d = Math.max(hi - lo, 1e-3);
     return v.map(x => clamp((x - lo) / d, 0, 1) * 255);
   }
+
+  // Background becomes white, anything that differs from it becomes dark
+  function ink(v) {
+    const med = a => Float32Array.from(a).sort()[a.length >> 1];
+    const bg = med(v), diff = v.map(x => Math.abs(x - bg));
+    const s = Float32Array.from(diff).sort();
+    const floor = s[s.length >> 1], top = s[Math.floor(s.length * .99)];
+    const range = Math.max(top - floor, 1e-3), k = +dark.value;
+    return diff.map(x => 255 * (1 - clamp((x - floor) / range * k, 0, 1)));
+  }
+
+  function paint() {
+    const v = ink(raw), { rw, rh, target } = bprep;
+    for (let i = 0; i < v.length; i++) target.fill(v[i], i * 3, i * 3 + 3);
+    for (let y = 0; y < rh; y++)
+      for (let x = 0; x < rw; x++) boxPix(cur.data, W, bprep, y * rw + x, x, y, 1);
+    wc.getContext('2d').putImageData(cur, 0, 0);
+    det = null; dirty = true; render();
+  }
+  dark.oninput = () => { if (raw && bprep && bprep === mine) paint(); };
 
   function deep() {
     if (!cur || !boxA) { toast('Draw a box INSIDE the highlight first.'); return; }
@@ -49,11 +74,10 @@
       const bg = smooth(v, rw, rh, 12);
       v = v.map((x, i) => x - bg[i]);
     }
-    v = stretch(v);
+    raw = stretch(v);
     view = (view + 1) % VIEWS.length;
 
     const target = new Float32Array(N * 3);
-    for (let i = 0; i < N; i++) target.fill(v[i], i * 3, i * 3 + 3);
 
     const before = copy(cur);
     before.brem = bprep && bprep.box === boxA ? new Float32Array(bprep.removed) : new Float32Array(N);
@@ -62,11 +86,8 @@
     before.bid = bprep.id;
     hist.push(before); if (hist.length > 8) hist.shift(); fwd = [];
 
-    for (let y = 0; y < rh; y++)
-      for (let x = 0; x < rw; x++) boxPix(cur.data, W, bprep, y * rw + x, x, y, 1);
-    wc.getContext('2d').putImageData(cur, 0, 0);
-    det = null; dirty = true;
-    setMode('brb'); render();
+    mine = bprep;
+    setMode('brb'); paint();
     toast(`View: ${name} (${colours.size} colours). Tap again for the next view. Speckle only means nothing readable.`, 5000);
   }
   btn.onclick = deep;
