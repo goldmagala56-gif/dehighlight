@@ -25,7 +25,7 @@ button:disabled{opacity:.4;cursor:default}
 #dlg{position:fixed;inset:0;background:rgba(0,0,0,.7);display:flex;align-items:center;justify-content:center;padding:16px;z-index:10}
 .dbox{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:12px;width:min(560px,100%);display:flex;flex-direction:column;gap:8px}
 #dtx{height:50vh;background:#111;color:var(--fg);border:1px solid var(--line);border-radius:8px;padding:8px;font:12px/1.4 ui-monospace,monospace;-webkit-user-select:text;user-select:text}
-#rubp{display:flex;flex-direction:column;gap:6px}
+#rubp,#boxp{display:flex;flex-direction:column;gap:6px}
 select{min-height:42px;background:#34343a;color:var(--fg);border:1px solid var(--line);border-radius:10px;font:inherit;padding:0 8px}
 .seg button.on{background:var(--acc);border-color:var(--acc)}
 .row{display:flex;gap:8px;align-items:center}.row button{padding:0 10px}
@@ -50,7 +50,7 @@ summary{padding:6px 0;font-weight:600;cursor:pointer}
 </head>
 <body>
 <header class="top">
-  <b class="logo">Dehighlight</b><span class="sp"></span>
+  <b class="logo">Dehighlight</b><small style="color:#9a9aa3">build 21 Dec: box rub + uneven light</small><span class="sp"></span>
   <label class="btn" for="file">Open</label><input id="file" type="file" accept="image/*" hidden>
   <button id="undo" title="Undo">↶</button><button id="redo" title="Redo">↷</button>
   <button id="save" class="primary">Save</button>
@@ -66,7 +66,13 @@ summary{padding:6px 0;font-weight:600;cursor:pointer}
     <div class="row"><button id="dcp" class="primary">Copy</button><button id="dsh">Share</button><span class="sp"></span><button id="dcl">Close</button></div></div></div>
 </main>
 <footer class="bot">
-  <div class="seg"><button id="mrvl" class="on">REVEAL</button><button id="mrev">Auto-reverse</button><button id="mrub">Rub to reveal</button><button id="madj">Adjust</button><button id="mauto">Tap to remove</button><button id="mpaint">Paint to erase</button><button id="mdgn">Diagnose</button></div>
+  <div class="seg"><button id="mrvl" class="on">REVEAL</button><button id="mbox">Box rub</button><button id="mrev">Auto-reverse</button><button id="mrub">Rub to reveal</button><button id="madj">Adjust</button><button id="mauto">Tap to remove</button><button id="mpaint">Paint to erase</button><button id="mdgn">Diagnose</button></div>
+  <div id="boxp" hidden>
+    <label class="chk"><input type="checkbox" id="bun"> Uneven lighting (photo of paper or screen)</label>
+    <div class="row"><button id="bRe">Redraw box</button><button id="bPp">Paper box (optional)</button><button id="bAll" class="primary">Reveal all</button></div>
+    <div class="sl"><span>Per pass %</span><input id="bst" type="range" min="2" max="40" value="10"></div>
+    <div class="sl"><span>Softness</span><input id="bso" type="range" min="0" max="100" value="60"></div>
+  </div>
   <div id="rubp" hidden>
     <div class="row"><button id="phl">Pick highlight colour</button><button id="ppp">Pick paper</button>
       <select id="rbl"><option value="n">Translucent</option><option value="m">Marker</option></select></div>
@@ -91,6 +97,7 @@ summary{padding:6px 0;font-weight:600;cursor:pointer}
 <script>
 const $=id=>document.getElementById(id);
 const cv=$('cv'),ctx=cv.getContext('2d'),oc=document.createElement('canvas'),wc=document.createElement('canvas');
+let boxA=null,boxP=null,boxDrag=null,pbMode=false,bprep=null,bOn=false,bAcc=null,bRem0=null,bLast=null,bDirty=null;
 let W=0,H=0,cur=null,origData=null,hist=[],fwd=[],z=1,ox=0,oy=0,showOrig=false,mode='rvl',stroke=null,tapOK=false,gest=null,dirty=false,name='image',tt;
 const ptrs=new Map(),clamp=(v,a,b)=>Math.min(Math.max(v,a),b),o3=new Float32Array(3);
 
@@ -106,12 +113,12 @@ function ui(){
   $('save').disabled=$('reset').disabled=$('fit').disabled=$('orig').disabled=!cur;
   $('empty').hidden=!!cur;
   
-  ['rvl','rev','rub','auto','paint','adj','dgn'].forEach(m=>$('m'+m).classList.toggle('on',mode===m));$('slauto').hidden=!['rvl','rev','auto','adj','dgn'].includes(mode);$('slrv').hidden=mode!=='rvl';$('slpaint').hidden=mode!=='paint'&&mode!=='rub';$('adjp').hidden=mode!=='adj';$('rubp').hidden=mode!=='rub';
+  ['rvl','rev','rub','auto','paint','adj','dgn'].forEach(m=>$('m'+m).classList.toggle('on',mode===m));$('slauto').hidden=!['rvl','rev','auto','adj','dgn','box','brb'].includes(mode);$('slrv').hidden=mode!=='rvl';$('slpaint').hidden=mode!=='paint'&&mode!=='rub'&&mode!=='brb';$('adjp').hidden=mode!=='adj';$('rubp').hidden=mode!=='rub';$('mbox').classList.toggle('on',mode==='box'||mode==='brb');$('boxp').hidden=mode!=='box'&&mode!=='brb';
   $('hint').textContent=HINTS[mode];
 }
 function run(fn){toast('Working…',0);setTimeout(()=>{let m;try{m=fn()}catch(e){console.error(e);m='Something went wrong. Try Undo.'}toast(m||'Done')},30)}
 function setMode(m){const was=mode;mode=m;if(m!=='adj')persist();pickMode=null;if(m==='rub'&&!rubHl){pickMode='hl';toast('Tap a plain part of the highlight to pick its colour.',3500)}ui();$('ring').style.display='none';if(was==='adj'&&m!=='adj'){adjMask=null;zero();if(cur){wc.getContext('2d').putImageData(cur,0,0);render()}}if(m==='adj')preview()}
-$('mauto').onclick=()=>setMode('auto');$('mpaint').onclick=()=>setMode('paint');$('madj').onclick=()=>setMode('adj');$('mrev').onclick=()=>setMode('rev');$('mrvl').onclick=()=>setMode('rvl');$('mdgn').onclick=()=>setMode('dgn');$('mrub').onclick=()=>setMode('rub');
+$('mauto').onclick=()=>setMode('auto');$('mpaint').onclick=()=>setMode('paint');$('madj').onclick=()=>setMode('adj');$('mrev').onclick=()=>setMode('rev');$('mrvl').onclick=()=>setMode('rvl');$('mdgn').onclick=()=>setMode('dgn');$('mbox').onclick=()=>setMode(bprep?'brb':'box');$('mrub').onclick=()=>setMode('rub');
 
 /* ---------- view ---------- */
 new ResizeObserver(()=>{const d=devicePixelRatio||1;cv.width=Math.round(cv.clientWidth*d);cv.height=Math.round(cv.clientHeight*d);render()}).observe(cv);
@@ -121,6 +128,7 @@ function render(){
   if(!cur)return;
   const d=devicePixelRatio||1;ctx.setTransform(d*z,0,0,d*z,d*ox,d*oy);ctx.imageSmoothingEnabled=z<2;
   ctx.drawImage(showOrig?oc:wc,0,0);
+  [[boxA,'#ff4d4d'],[boxP,'#3ddc84'],[boxDrag&&[Math.min(boxDrag[0],boxDrag[2]),Math.min(boxDrag[1],boxDrag[3]),Math.max(boxDrag[0],boxDrag[2]),Math.max(boxDrag[1],boxDrag[3])],pbMode?'#3ddc84':'#ff4d4d']].forEach(([b,c])=>{if(!b)return;ctx.save();ctx.strokeStyle=c;ctx.lineWidth=2/z;ctx.setLineDash([8/z,5/z]);ctx.strokeRect(b[0],b[1],b[2]-b[0],b[3]-b[1]);ctx.restore()});
   if(stroke&&stroke.length){ctx.strokeStyle='rgba(255,0,0,.5)';ctx.lineWidth=+$('br').value;ctx.lineCap=ctx.lineJoin='round';
     ctx.beginPath();ctx.moveTo(stroke[0][0],stroke[0][1]);for(const p of stroke)ctx.lineTo(p[0],p[1]);ctx.stroke()}
 }
@@ -139,7 +147,7 @@ function loadFile(f){
     W=Math.round(im.naturalWidth*s);H=Math.round(im.naturalHeight*s);oc.width=wc.width=W;oc.height=wc.height=H;
     const c=oc.getContext('2d');c.drawImage(im,0,0,W,H);cur=c.getImageData(0,0,W,H);
     origData=new ImageData(new Uint8ClampedArray(cur.data),W,H);wc.getContext('2d').putImageData(cur,0,0);
-    name=(f.name||'image').replace(/\.[^.]+$/,'');hist=[];fwd=[];dirty=false;det=null;adjMask=null;rubOrig=null;rubHl=null;URL.revokeObjectURL(im.src);fit();ui();
+    name=(f.name||'image').replace(/\.[^.]+$/,'');hist=[];fwd=[];dirty=false;det=null;adjMask=null;rubOrig=null;rubHl=null;bprep=null;boxA=null;boxP=null;URL.revokeObjectURL(im.src);fit();ui();
     toast(mode==='auto'?'Tap a highlighted area to remove it':'Paint over what you want to remove');
   };
   im.onerror=()=>toast('Could not open that image.');
@@ -164,10 +172,10 @@ $('save').onclick=()=>{
 
 /* ---------- history ---------- */
 const copy=d=>new ImageData(new Uint8ClampedArray(d.data),W,H);
-function snap(){rubOrig=null;hist.push(copy(cur));if(hist.length>8)hist.shift();fwd=[]}
+function snap(){rubOrig=null;bprep=null;hist.push(copy(cur));if(hist.length>8)hist.shift();fwd=[]}
 function commit(){det=null;wc.getContext('2d').putImageData(cur,0,0);dirty=true;render();ui();if(mode==='adj')preview()}
-$('undo').onclick=()=>{if(!hist.length)return;fwd.push(copy(cur));const h=hist.pop();cur=h;if(h.rem&&rubOrig&&h.sid===rubSid){for(let i=0;i<removed.length;i++)removed[i]=h.rem[i]/100}else rubOrig=null;commit()};
-$('redo').onclick=()=>{if(!fwd.length)return;hist.push(copy(cur));cur=fwd.pop();rubOrig=null;commit()};
+$('undo').onclick=()=>{if(!hist.length)return;fwd.push(copy(cur));const h=hist.pop();cur=h;if(h.rem&&rubOrig&&h.sid===rubSid){for(let i=0;i<removed.length;i++)removed[i]=h.rem[i]/100}else rubOrig=null;if(h.brem&&bprep&&h.bid===bprep.id)bprep.removed.set(h.brem);else if(!h.brem)bprep=null;commit()};
+$('redo').onclick=()=>{if(!fwd.length)return;hist.push(copy(cur));cur=fwd.pop();rubOrig=null;bprep=null;commit()};
 $('reset').onclick=()=>{if(!cur)return;snap();cur=copy(origData);commit();toast('Back to the original. Undo brings your edits back.')};
 const ob=$('orig');ob.oncontextmenu=e=>e.preventDefault();
 ob.onpointerdown=()=>{showOrig=true;render()};
@@ -351,14 +359,14 @@ function fillHoles(m,w,h,maxA){ // fill small enclosed gaps (the inside of lette
       if(y+1<h&&!m[p+w]&&!seen[p+w]){seen[p+w]=1;q[tail++]=p+w}if(y>0&&!m[p-w]&&!seen[p-w]){seen[p-w]=1;q[tail++]=p-w}}
     if(!border&&tail-st<=maxA)for(let i=st;i<tail;i++)out[q[i]]=1}
   return out}
-function selectRegion(d,w,h,sx,sy,tol){ // find the highlighted area (any colour) around a tapped spot
+function selectRegion(d,w,h,sx,sy,tol,chk=true){ // find the highlighted area (any colour) around a tapped spot
   const n=w*h,lab=[0,0,0],sl=[0,0,0],R=[],G=[],B=[];
   for(let j=-2;j<=2;j++)for(let i=-2;i<=2;i++){const k=(clamp(sy+j,0,h-1)*w+clamp(sx+i,0,w-1))*4;R.push(d[k]);G.push(d[k+1]);B.push(d[k+2])}
   const med=a=>a.sort((p,q)=>p-q)[12];toLab(med(R),med(G),med(B),sl);
   const thr=(4+.8*tol)**2,core=new Uint8Array(n);let cnt=0;
   for(let i=0;i<n;i++){const k=i*4;toLab(d[k],d[k+1],d[k+2],lab);const a=lab[0]-sl[0],b=lab[1]-sl[1],c=lab[2]-sl[2];if(a*a+b*b+c*c<=thr){core[i]=1;cnt++}}
-  if(cnt/n>.7)return{err:'That looks like the page background, not the highlight. Tap the highlight itself, or lower the colour range.'};
-  if(sl[0]>=90&&Math.hypot(sl[1],sl[2])<10&&cnt/n>.25)return{err:'That is plain white paper, not a highlight. Tap the highlight itself.'};
+  if(chk&&cnt/n>.7)return{err:'That looks like the page background, not the highlight. Tap the highlight itself, or lower the colour range.'};
+  if(chk&&sl[0]>=90&&Math.hypot(sl[1],sl[2])<10&&cnt/n>.25)return{err:'That is plain white paper, not a highlight. Tap the highlight itself.'};
   const keep=bigParts(dil(ero(core,w,h,3),w,h,3),w,h,Math.max(150,.0005*n)),kd=dil(keep,w,h,5);cnt=0;
   for(let i=0;i<n;i++){core[i]&=kd[i];cnt+=core[i]}
   if(cnt<50)return{err:'No highlight found there. Tap a plain part of the highlight, or widen the colour range.'};
@@ -383,11 +391,74 @@ function revealCore(d,w,h,region,fit,st){ // stretch along the line: text -> bla
   const n=w*h,wt=boxcount(dil(region,w,h,5),w,h,5),[m0,m1,m2]=fit.mu,[a0,a1,a2]=fit.axis,den=Math.max(fit.bg-fit.lo,1);
   for(let i=0;i<n;i++){const q=wt[i];if(!q)continue;const k=i*4,t=(d[k]-m0)*a0+(d[k+1]-m1)*a1+(d[k+2]-m2)*a2,s=Math.min(Math.max((t-fit.lo)/den,0),1)*255,u=q/25*st;
     d[k]=d[k]*(1-u)+s*u;d[k+1]=d[k+1]*(1-u)+s*u;d[k+2]=d[k+2]*(1-u)+s*u}}
+function smooth(a,w,h,r){const t=new Float32Array(a.length),o=new Float32Array(a.length),n=2*r+1;
+  for(let y=0;y<h;y++){const b=y*w;let s=0;for(let i=-r;i<=r;i++)s+=a[b+Math.min(Math.max(i,0),w-1)];for(let x=0;x<w;x++){t[b+x]=s/n;s+=a[b+Math.min(x+r+1,w-1)]-a[b+Math.max(x-r,0)]}}
+  for(let x=0;x<w;x++){let s=0;for(let i=-r;i<=r;i++)s+=t[Math.min(Math.max(i,0),h-1)*w+x];for(let y=0;y<h;y++){o[y*w+x]=s/n;s+=t[Math.min(y+r+1,h-1)*w+x]-t[Math.max(y-r,0)*w+x]}}
+  return o}
+function morphCh(a,w,h,r,isMax){const t=new Float32Array(a.length),o=new Float32Array(a.length);
+  for(let y=0;y<h;y++){const b=y*w;for(let x=0;x<w;x++){let m=isMax?-1:1e9;for(let i=Math.max(x-r,0);i<=Math.min(x+r,w-1);i++){const v=a[b+i];if(isMax?v>m:v<m)m=v}t[b+x]=m}}
+  for(let x=0;x<w;x++)for(let y=0;y<h;y++){let m=isMax?-1:1e9;for(let i=Math.max(y-r,0);i<=Math.min(y+r,h-1);i++){const v=t[i*w+x];if(isMax?v>m:v<m)m=v}o[y*w+x]=m}
+  return o}
+function maskToRegion(core,w,h){const n=w*h,keep=bigParts(dil(ero(core,w,h,3),w,h,3),w,h,Math.max(150,.002*n)),kd=dil(keep,w,h,5),m=new Uint8Array(n);let c=0;
+  for(let i=0;i<n;i++){m[i]=core[i]&kd[i];c+=m[i]}if(c<50)return null;const ks=Math.max(15,Math.floor(Math.max(w,h)/120))|1;
+  return fillHoles(ero(dil(m,w,h,ks),w,h,ks),w,h,25*ks*ks)}
+function prepareBox(d,W,H,box,pbox,tol,local){ // the user drew a box round a highlight: only the highlight inside it is touched
+  const x0=box[0],y0=box[1],x1=box[2],y1=box[3],rw=x1-x0,rh=y1-y0;
+  if(rw<20||rh<12)return{err:'That box is too small. Drag a bigger rectangle.'};
+  const roi=new Uint8ClampedArray(rw*rh*4);
+  for(let y=0;y<rh;y++)roi.set(d.subarray(((y0+y)*W+x0)*4,((y0+y)*W+x1)*4),y*rw*4);
+  const collect=(ax0,ay0,ax1,ay1,skip)=>{ // brighter half of the pixels in a rectangle (optionally leaving the main box out)
+    const lh=new Uint32Array(256),ch=[new Uint32Array(256),new Uint32Array(256),new Uint32Array(256)];let n=0,c=0,t=0;
+    for(let pass=0;pass<2;pass++){
+      for(let y=ay0;y<ay1;y++)for(let x=ax0;x<ax1;x++){if(skip&&x>=x0&&x<x1&&y>=y0&&y<y1)continue;const k=(y*W+x)*4,l=(.299*d[k]+.587*d[k+1]+.114*d[k+2])|0;
+        if(pass===0){lh[l]++;n++}else if(l>=t){ch[0][d[k]]++;ch[1][d[k+1]]++;ch[2][d[k+2]]++;c++}}
+      if(pass===0){if(n<50)return null;t=medOf(lh,n,.5)}}
+    return ch.map(q=>medOf(q,c,.5))};
+  let paper;
+  if(pbox)paper=collect(pbox[0],pbox[1],pbox[2],pbox[3],false);
+  else{const m=Math.max(12,Math.round(.2*Math.min(rw,rh)));paper=collect(Math.max(x0-m,0),Math.max(y0-m,0),Math.min(x1+m,W),Math.min(y1+m,H),true)}
+  if(!paper)paper=[255,255,255];
+  const pl=[0,0,0],lab=[0,0,0],N=rw*rh,keys=new Int32Array(N),cnt=new Map(),cf=new Uint8Array(N);let nf=0,ncf=0;toLab(paper[0],paper[1],paper[2],pl);
+  for(let i=0;i<N;i++){const k=i*4;toLab(roi[k],roi[k+1],roi[k+2],lab);const a=lab[0]-pl[0],b=lab[1]-pl[1],c=lab[2]-pl[2];
+    if(Math.hypot(b,c)>8){cf[i]=1;ncf++}
+    if(a*a+b*b+c*c>64){const key=Math.floor(lab[0]/8)*1024+(Math.floor(lab[1]/8)+16)*32+(Math.floor(lab[2]/8)+16);keys[i]=key;nf++;cnt.set(key,(cnt.get(key)||0)+1)}else keys[i]=-99999}
+  if(nf<.04*N)return{err:'I cannot see a highlight colour inside that box. Draw the box around the highlight.'};
+  let top=0,tc=-1;cnt.forEach((c,k)=>{if(c>tc){tc=c;top=k}});
+  const sh=[new Uint32Array(256),new Uint32Array(256),new Uint32Array(256)];
+  for(let i=0;i<N;i++)if(keys[i]===top){const k=i*4;sh[0][roi[k]]++;sh[1][roi[k+1]]++;sh[2][roi[k+2]]++}
+  const seed=sh.map(q=>medOf(q,tc,.5));let bi=0,bd=1e18;
+  for(let i=0;i<N;i++){const k=i*4,a=roi[k]-seed[0],b=roi[k+1]-seed[1],c=roi[k+2]-seed[2],dd=a*a+b*b+c*c;if(dd<bd){bd=dd;bi=i}}
+  let r;
+  if(local){const mk=new Uint8Array(N),useC=ncf>=.04*N;for(let i=0;i<N;i++)mk[i]=useC?cf[i]:(keys[i]!==-99999?1:0);
+    const rg=maskToRegion(mk,rw,rh);if(!rg)return{err:'No highlight found inside that box.'};r={region:rg}}
+  else{r=selectRegion(roi,rw,rh,bi%rw,(bi/rw)|0,tol,false);if(r.err)return r}
+  const wt=boxcount(dil(r.region,rw,rh,5),rw,rh,5),target=new Float32Array(N*3),M=new Float32Array(N),noSig='No separable text signal in that highlight. It may be solid, or the lighting may be uneven: tick Uneven lighting and try again.';
+  for(let i=0;i<N;i++)M[i]=wt[i]/25;
+  if(local){ // uneven lighting: estimate the background locally (closing removes the dark text), divide it out, then stretch
+    const k=clamp(Math.round(Math.min(rw,rh)*.12),15,51)|1,rr=k>>1,ratio=[];
+    for(let c=0;c<3;c++){const ch=new Float32Array(N);for(let i=0;i<N;i++)ch[i]=roi[i*4+c];
+      const bg=smooth(morphCh(morphCh(ch,rw,rh,rr,true),rw,rh,rr,false),rw,rh,Math.max(2,Math.round(rr/2))),q=new Float32Array(N);
+      for(let i=0;i<N;i++)q[i]=Math.min(ch[i]/Math.max(bg[i],1),1.2);ratio.push(q)}
+    const idx=[];for(let i=0;i<N;i++)if(r.region[i])idx.push(i);
+    const mean=new Float32Array(idx.length);let mu=0;idx.forEach((i,j)=>{mean[j]=(ratio[0][i]+ratio[1][i]+ratio[2][i])/3;mu+=mean[j]});mu/=idx.length;
+    let m2=0,m3=0;for(let j=0;j<mean.length;j++){const e=mean[j]-mu;m2+=e*e;m3+=e*e*e}m2/=mean.length;m3/=mean.length;
+    const sorted=Float32Array.from(mean).sort(),skew=m3/(Math.pow(m2,1.5)+1e-9);
+    if(1-sorted[Math.floor(sorted.length*.005)]<.05||skew>-.5)return{err:noSig};
+    const lo=ratio.map(q=>{const v=Float32Array.from(idx.map(i=>q[i])).sort();return v[Math.floor(v.length*.005)]});
+    for(let i=0;i<N;i++)for(let c=0;c<3;c++)target[i*3+c]=Math.min(Math.max((ratio[c][i]-lo[c])/Math.max(1-lo[c],.05),0),1)*paper[c]
+  }else{
+    const fit=lineFit(roi,rw,rh,r.region);if(!fit||!fit.ok)return{err:noSig};const den=Math.max(fit.bg-fit.lo,1);
+    for(let i=0;i<N;i++){const k=i*4,t=(roi[k]-fit.mu[0])*fit.axis[0]+(roi[k+1]-fit.mu[1])*fit.axis[1]+(roi[k+2]-fit.mu[2])*fit.axis[2],s=Math.min(Math.max((t-fit.lo)/den,0),1);
+      target[i*3]=s*paper[0];target[i*3+1]=s*paper[1];target[i*3+2]=s*paper[2]}
+  }
+  return{prep:{box,rw,rh,orig:roi,target,M,removed:new Float32Array(N),paper,id:Math.random()}}}
+function boxPix(d,W,P,i,x,y,R){const k=((P.box[1]+y)*W+P.box[0]+x)*4,m=R*P.M[i],o=P.orig,t=P.target,j=i*4,q=i*3;
+  d[k]=o[j]*(1-m)+t[q]*m;d[k+1]=o[j+1]*(1-m)+t[q+1]*m;d[k+2]=o[j+2]*(1-m)+t[q+2]*m}
 /*CORE-END*/
 
 /* ---------- Auto-reverse and Rub to reveal ---------- */
 let pickMode=null,rubHl=null,rubPaper=[255,255,255],rubOrig=null,removed=null,rubSid=0,rubOn=false,rub0=null,rubAcc=null,rubP=null,rubLast=null,rubDirty=null;
-const HINTS={rvl:'Tap a plain part of the highlight. REVEAL finds the text/background line and stretches it, whatever the brush was.',dgn:'Tap a plain part of the highlight to measure how much text signal it holds. Then copy the numbers.',rev:'Tap a highlight. The app works out the brush type and reverses it. Pinch to zoom, two fingers to move.',
+const HINTS={box:'Drag a box around the highlight. Everything outside the box stays exactly as it is. Pinch to zoom, two fingers to move.',brb:'Rub inside the box. Each pass removes one layer, and only the highlight is touched. Rub the same spot again for more.',rvl:'Tap a plain part of the highlight. REVEAL finds the text/background line and stretches it, whatever the brush was.',dgn:'Tap a plain part of the highlight to measure how much text signal it holds. Then copy the numbers.',rev:'Tap a highlight. The app works out the brush type and reverses it. Pinch to zoom, two fingers to move.',
   rub:'Rub over the highlight. Each pass removes one layer, so rub the same spot again for more.',
   auto:'Tap the highlighted area. Pinch to zoom, drag with two fingers to move.',paint:'Draw over what you want to remove. Pinch to zoom, two fingers to move.',
   adj:'Tick Highlight colour only and tap the highlight, press Auto reveal, fine-tune, then Apply. Tap a slider name to reset it.'};
@@ -451,6 +522,40 @@ function applyRvl(x,y,diag){run(()=>{
   return 'Revealed: text signal '+Math.round(fit.bg-fit.lo)+' levels over noise '+fit.noise.toFixed(1)+'. Too harsh? Undo and lower Strength.';
 })}
 
+/* ---------- Box rub ---------- */
+function boxStart(p){boxDrag=[p[0],p[1],p[0],p[1]]}
+function boxMove(p){if(!boxDrag)return;boxDrag[2]=p[0];boxDrag[3]=p[1];render()}
+function boxEnd(){const b=boxDrag;boxDrag=null;if(!b)return;
+  const r=[clamp(Math.round(Math.min(b[0],b[2])),0,W-1),clamp(Math.round(Math.min(b[1],b[3])),0,H-1),clamp(Math.round(Math.max(b[0],b[2])),1,W),clamp(Math.round(Math.max(b[1],b[3])),1,H)];
+  if(r[2]-r[0]<20||r[3]-r[1]<12){toast('That box is too small. Drag a bigger rectangle.');render();return}
+  if(pbMode){boxP=r;pbMode=false}else boxA=r;
+  render();
+  if(boxA)prepBox();else toast('Paper box saved. Now draw the box around the highlight.')}
+function prepBox(){run(()=>{const o=prepareBox(cur.data,W,H,boxA,boxP,+$('tol').value,$('bun').checked);if(o.err){bprep=null;return o.err}
+  bprep=o.prep;setMode('brb');return 'Box ready. Rub inside it: one layer per pass, only the highlight is touched. Or press Reveal all.'})}
+$('bun').onchange=()=>{if(!boxA)return;if(bprep&&bprep.removed.some(v=>v>0)){toast('Undo your rubbing first, then switch this setting.');$('bun').checked=!$('bun').checked;return}prepBox()};
+function bStart(p){
+  if(!bprep){toast('Draw a box around the highlight first.');return}
+  const P=bprep,hq=copy(cur);hq.brem=new Float32Array(P.removed);hq.bid=P.id;hist.push(hq);if(hist.length>8)hist.shift();fwd=[];
+  bAcc=new Float32Array(P.rw*P.rh);bRem0=new Float32Array(P.removed);bLast=p;bDirty=null;bOn=true;bStamp(p[0],p[1]);bFlush()}
+function bStamp(cx,cy){const P=bprep;cx=Math.round(cx)-P.box[0];cy=Math.round(cy)-P.box[1];
+  const r=Math.max(Math.round(+$('br').value/2),1),a0=Math.max(cx-r,0),a1=Math.min(cx+r+1,P.rw),b0=Math.max(cy-r,0),b1=Math.min(cy+r+1,P.rh);
+  if(a0>=a1||b0>=b1)return;const hard=1-.9*(+$('bso').value)/100,s=+$('bst').value/100;
+  for(let y=b0;y<b1;y++)for(let x=a0;x<a1;x++){const dd=Math.hypot(x-cx,y-cy)/r;if(dd>=1)continue;const i=y*P.rw+x,wg=clamp((1-dd)/(1-hard+1e-6),0,1);
+    if(wg>bAcc[i])bAcc[i]=wg;const R=Math.min(bRem0[i]+bAcc[i]*s,1);P.removed[i]=R;boxPix(cur.data,W,P,i,x,y,R)}
+  const g=[P.box[0]+a0,P.box[1]+b0,P.box[0]+a1,P.box[1]+b1];
+  bDirty=bDirty?[Math.min(bDirty[0],g[0]),Math.min(bDirty[1],g[1]),Math.max(bDirty[2],g[2]),Math.max(bDirty[3],g[3])]:g}
+function bMove(p){const[lx,ly]=bLast,n=Math.max(Math.floor(Math.hypot(p[0]-lx,p[1]-ly)/Math.max(+$('br').value*.2,1)),1);
+  for(let i=1;i<=n;i++)bStamp(lx+(p[0]-lx)*i/n,ly+(p[1]-ly)*i/n);bLast=p;bFlush()}
+function bFlush(){if(!bDirty)return;const b=bDirty;bDirty=null;wc.getContext('2d').putImageData(cur,0,0,b[0],b[1],b[2]-b[0],b[3]-b[1]);render()}
+function bEnd(){bOn=false;bFlush();bAcc=bRem0=null;det=null;dirty=true;ui();toast('Pass done. Rub the same spot again for another layer.',2500)}
+$('bRe').onclick=()=>{boxA=null;boxP=null;bprep=null;pbMode=false;setMode('box');render();toast('Drag a box around the highlight.')};
+$('bPp').onclick=()=>{pbMode=true;setMode('box');toast('Drag a box over clean paper next to the highlight.',3500)};
+$('bAll').onclick=()=>{if(!bprep){toast('Draw a box around the highlight first.');return}
+  const P=bprep,hq=copy(cur);hq.brem=new Float32Array(P.removed);hq.bid=P.id;hist.push(hq);if(hist.length>8)hist.shift();fwd=[];
+  for(let y=0;y<P.rh;y++)for(let x=0;x<P.rw;x++){const i=y*P.rw+x;P.removed[i]=1;boxPix(cur.data,W,P,i,x,y,1)}
+  wc.getContext('2d').putImageData(cur,0,0,P.box[0],P.box[1],P.rw,P.rh);det=null;dirty=true;ui();render();toast('Revealed everything inside the box. Undo takes it back.')};
+
 /* ---------- Paint erase ---------- */
 function applyPaint(pts){run(()=>{
   const br=+$('br').value,mc=document.createElement('canvas');mc.width=W;mc.height=H;
@@ -477,7 +582,7 @@ function applyPaint(pts){run(()=>{
 /* ---------- touch / mouse ---------- */
 const ring=$('ring');
 function moveRing(e){
-  if((mode!=='paint'&&mode!=='rub')||!cur||showOrig||ptrs.size>1){ring.style.display='none';return}
+  if((mode!=='paint'&&mode!=='rub'&&mode!=='brb')||!cur||showOrig||ptrs.size>1){ring.style.display='none';return}
   const r=$('stage').getBoundingClientRect(),d=Math.max((+$('br').value)*z,6);
   ring.style.cssText=`display:block;width:${d}px;height:${d}px;transform:translate(${e.clientX-r.left-d/2}px,${e.clientY-r.top-d/2}px)`;
 }
@@ -489,22 +594,22 @@ function twoPts(){const p=[...ptrs.values()],r=cv.getBoundingClientRect();
 cv.onpointerdown=e=>{
   if(!cur)return;cv.setPointerCapture(e.pointerId);
   ptrs.set(e.pointerId,{x:e.clientX,y:e.clientY,sx:e.clientX,sy:e.clientY,pan:e.pointerType==='mouse'&&e.button!==0});
-  if(ptrs.size===2){ptrs.forEach(p=>p.pan=true);gest=twoPts();stroke=null;tapOK=false;ring.style.display='none';if(rubOn)rubEnd();render()}
-  else if(ptrs.size===1&&!ptrs.get(e.pointerId).pan&&!showOrig){tapOK=true;moveRing(e);if(mode==='paint'){stroke=[toImg(e.clientX,e.clientY)];render()}else if(mode==='rub'&&!pickMode)rubStart(toImg(e.clientX,e.clientY))}
+  if(ptrs.size===2){ptrs.forEach(p=>p.pan=true);gest=twoPts();stroke=null;tapOK=false;ring.style.display='none';if(rubOn)rubEnd();if(bOn)bEnd();boxDrag=null;render()}
+  else if(ptrs.size===1&&!ptrs.get(e.pointerId).pan&&!showOrig){tapOK=true;moveRing(e);if(mode==='paint'){stroke=[toImg(e.clientX,e.clientY)];render()}else if(mode==='rub'&&!pickMode){rubStart(toImg(e.clientX,e.clientY))}else if(mode==='box'){boxStart(toImg(e.clientX,e.clientY))}else if(mode==='brb'){bStart(toImg(e.clientX,e.clientY))}}
 };
 cv.onpointermove=e=>{
   const p=ptrs.get(e.pointerId);if(!p)return;
   const dx=e.clientX-p.x,dy=e.clientY-p.y;p.x=e.clientX;p.y=e.clientY;
   if(ptrs.size>=2&&gest){const g=twoPts();zoomAt(g.cx,g.cy,g.d/gest.d);ox+=g.cx-gest.cx;oy+=g.cy-gest.cy;gest=g;render()}
   else if(p.pan){ox+=dx;oy+=dy;render()}
-  else{if(Math.hypot(e.clientX-p.sx,e.clientY-p.sy)>8)tapOK=false;if(stroke){stroke.push(toImg(e.clientX,e.clientY));render()}if(rubOn)rubMove(toImg(e.clientX,e.clientY))}
+  else{if(Math.hypot(e.clientX-p.sx,e.clientY-p.sy)>8)tapOK=false;if(stroke){stroke.push(toImg(e.clientX,e.clientY));render()}if(rubOn)rubMove(toImg(e.clientX,e.clientY));if(boxDrag)boxMove(toImg(e.clientX,e.clientY));if(bOn)bMove(toImg(e.clientX,e.clientY))}
 };
 function endPtr(e){
   const p=ptrs.get(e.pointerId);if(!p)return;ptrs.delete(e.pointerId);
   if(ptrs.size<2)gest=null;
   if(e.pointerType==='touch')ring.style.display='none';
   if(ptrs.size===0){
-    const ok=e.type==='pointerup';if(rubOn)rubEnd();
+    const ok=e.type==='pointerup';if(rubOn)rubEnd();if(bOn)bEnd();if(boxDrag){if(ok)boxEnd();else boxDrag=null}
     if(stroke&&stroke.length&&ok)applyPaint(stroke.slice());
     else if(tapOK&&mode==='auto'&&!p.pan&&ok){const[x,y]=toImg(e.clientX,e.clientY);applyAuto(x,y)}
     else if(tapOK&&mode==='adj'&&!p.pan&&ok&&$('amask').checked){const[x,y]=toImg(e.clientX,e.clientY);pickMask(x,y)}

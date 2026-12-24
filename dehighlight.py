@@ -247,7 +247,7 @@ def fill_small_holes(region, max_area):
     return out
 
 
-def select_region(img, seed_bgr, tol):
+def select_region(img, seed_bgr, tol, checks=True):
     """Find the highlighted area (any colour) around a clicked colour. Returns (region, error)."""
     lab = cv2.cvtColor(img, cv2.COLOR_BGR2LAB).astype(np.float32)
     sl = cv2.cvtColor(np.uint8([[seed_bgr]]), cv2.COLOR_BGR2LAB)[0, 0].astype(np.float32)
@@ -255,9 +255,9 @@ def select_region(img, seed_bgr, tol):
     d[:, :, 0] *= 100 / 255
     core = (np.sqrt((d ** 2).sum(axis=2)) <= 4 + 0.8 * tol).astype(np.uint8)
     del lab, d
-    if core.mean() > 0.7:
+    if checks and core.mean() > 0.7:
         return None, "That looks like the page background, not the highlight. Click the highlight itself, or lower Tolerance."
-    if sl[0] * 100 / 255 >= 90 and np.hypot(sl[1] - 128, sl[2] - 128) < 10 and core.mean() > 0.25:
+    if checks and sl[0] * 100 / 255 >= 90 and np.hypot(sl[1] - 128, sl[2] - 128) < 10 and core.mean() > 0.25:
         return None, "That is plain white paper, not a highlight. Click the highlight itself."
     opened = cv2.morphologyEx(core, cv2.MORPH_OPEN, np.ones((3, 3), np.uint8))
     n_lab, lbl, stats, _ = cv2.connectedComponentsWithStats(opened, connectivity=8)
@@ -502,10 +502,95 @@ def cli(argv):
     return 0
 
 
+def mask_to_region(core, shape):
+    """Turn a rough 'not paper' mask into a clean highlight region: keep big flat areas, close the gaps text leaves."""
+    core = core.astype(np.uint8)
+    opened = cv2.morphologyEx(core, cv2.MORPH_OPEN, np.ones((3, 3), np.uint8))
+    n, lbl, stats, _ = cv2.connectedComponentsWithStats(opened, connectivity=8)
+    big = [i for i in range(1, n) if stats[i, cv2.CC_STAT_AREA] >= max(150, 0.002 * core.size)]
+    core = core & cv2.dilate(np.isin(lbl, big).astype(np.uint8), np.ones((5, 5), np.uint8))
+    if core.sum() < 50:
+        return None
+    ks = max(15, int(max(shape[:2]) / 120)) | 1
+    region = cv2.morphologyEx(core, cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (ks, ks)))
+    return fill_small_holes(region, 25 * ks * ks)
+
+
+def prepare_box(img, box, paper_box, tol, local=False):
+    """The user drew a box round a highlight. Everything outside the box stays as it is, and the paper next to
+    it shows what the result should look like. Inside the box only the highlight is touched.
+    Returns (prep, message); prep holds the original pixels, the fully revealed target and a softness mask."""
+    x0, y0, x1, y1 = [int(v) for v in box]
+    if x1 - x0 < 20 or y1 - y0 < 12:
+        return None, "That box is too small. Drag a bigger rectangle."
+    roi = img[y0:y1, x0:x1]
+
+    def bright_median(px):
+        g = px.astype(np.float32).mean(axis=1)
+        return np.median(px[g >= np.percentile(g, 50)], axis=0).astype(np.float32)
+    white = np.array([255, 255, 255], np.float32)
+    if paper_box is not None:                                       # paper colour from the box the user drew on clean paper
+        a, b, c, d = [int(v) for v in paper_box]
+        px = img[b:d, a:c].reshape(-1, 3)
+        paper = bright_median(px) if len(px) > 50 else white
+    else:                                                           # otherwise from the ring just outside the highlight box
+        m = max(12, int(0.2 * min(x1 - x0, y1 - y0)))
+        X0, Y0, X1, Y1 = max(x0 - m, 0), max(y0 - m, 0), min(x1 + m, img.shape[1]), min(y1 + m, img.shape[0])
+        keep = np.ones((Y1 - Y0, X1 - X0), bool)
+        keep[y0 - Y0:y1 - Y0, x0 - X0:x1 - X0] = False
+        px = img[Y0:Y1, X0:X1][keep]
+        paper = bright_median(px) if len(px) > 200 else white
+    lab = cv2.cvtColor(roi, cv2.COLOR_BGR2LAB).astype(np.float32)
+    lab[:, :, 0] *= 100 / 255
+    pl = cv2.cvtColor(np.uint8([[paper]]), cv2.COLOR_BGR2LAB)[0, 0].astype(np.float32)
+    pl[0] *= 100 / 255
+    far = np.sqrt(((lab - pl) ** 2).sum(axis=2)) > 8                # pixels that do not look like paper
+    if far.mean() < 0.04:
+        return None, "I cannot see a highlight colour inside that box. Draw the box around the highlight."
+    q = np.floor(lab[far] / 8).astype(np.int32)
+    key = q[:, 0] * 1024 + (q[:, 1] + 16) * 32 + (q[:, 2] + 16)
+    vals, cnt = np.unique(key, return_counts=True)
+    seed = np.median(roi[far][key == vals[cnt.argmax()]], axis=0).astype(np.uint8)
+    if local:
+        # lighting changes the brightness of a highlight but not its colour, so select by colour (chroma), not by one fixed shade
+        chroma_far = np.hypot(lab[:, :, 1] - pl[1], lab[:, :, 2] - pl[2]) > 8
+        region = mask_to_region(chroma_far if chroma_far.mean() >= 0.04 else far, roi.shape)
+        if region is None:
+            return None, "No highlight found inside that box."
+    else:
+        region, err = select_region(roi, seed, tol, checks=False)
+        if region is None:
+            return None, err
+    if local:
+        # uneven lighting: estimate the background locally (closing removes the dark text), divide it out, then stretch
+        k = int(np.clip(min(roi.shape[:2]) * 0.12, 15, 51)) | 1
+        bg = cv2.morphologyEx(roi, cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (k, k))).astype(np.float32)
+        bg = cv2.GaussianBlur(bg, (0, 0), k / 3)
+        ratio = np.clip(roi.astype(np.float32) / np.maximum(bg, 1), 0, 1.2)
+        rg = ratio.mean(axis=2)[region > 0]
+        skew = float(((rg - rg.mean()) ** 3).mean() / (rg.std() ** 3 + 1e-9))
+        if (1 - np.percentile(rg, 0.5)) < 0.05 or skew > -0.5:
+            return None, "No separable text signal in that highlight. It may be solid, or the lighting may be uneven: tick 'Uneven lighting (photo)' and try again."
+        lo = np.percentile(ratio[region > 0], 0.5, axis=0)
+        target = (np.clip((ratio - lo) / np.maximum(1 - lo, 0.05), 0, 1) * paper).astype(np.float32)
+    else:
+        fit = line_fit(roi, region)
+        if fit is None or not fit["ok"]:
+            return None, "No separable text signal in that highlight. It may be solid, or the lighting may be uneven: tick 'Uneven lighting (photo)' and try again."
+        t = (roi.astype(np.float32) - fit["mu"]) @ fit["axis"]
+        sc = np.clip((t - fit["lo"]) / max(fit["bg"] - fit["lo"], 1.0), 0, 1)
+        target = (sc[..., None] * paper).astype(np.float32)
+    soft = cv2.GaussianBlur(cv2.dilate(region, np.ones((5, 5), np.uint8)).astype(np.float32), (7, 7), 0)
+    prep = {"box": (x0, y0, x1, y1), "orig": roi.copy(), "target": target, "M": soft,
+            "removed": np.zeros(roi.shape[:2], np.float32), "id": time.time()}
+    return prep, ("Box ready. Rub inside it: each pass removes one layer, and only the highlight is touched. "
+                  "Paper colour used (BGR): " + str(paper.astype(int).tolist()))
+
+
 class App:
     def __init__(self, root):
         self.root = root
-        root.title("Dehighlight")
+        root.title("Dehighlight  -  build 21 Dec 2026: box rub + uneven-light mode")
         root.geometry("1100x720")
 
         self.img = None          # working image (BGR)
@@ -530,6 +615,11 @@ class App:
         self.enhance = tk.BooleanVar(value=True)
         self.rstr = tk.IntVar(value=100)       # how strongly REVEAL replaces the original
         self.hl = None                          # picked highlight colour (BGR)
+        self.drag0 = None                       # box tool state
+        self.bbox = self.pbox = self.bprep = None
+        self.uneven = tk.BooleanVar(value=False)
+        self.b_acc = self.b_rem0 = self.b_img0 = None
+        self.b_last = (0, 0)
         self.paper = np.array([255, 255, 255], np.float32)
         self.rub_base = self.rub_acc = self.rub_prm = self.rub_img0 = self.rub_rem0 = None
         self.rub_orig = self.removed = self.rub_box = None
@@ -578,6 +668,14 @@ class App:
         tk.Button(bar3, text="REVEAL (model-free)", bg="#1f9d55", fg="white",
                   command=lambda: self.start_pick("reveal")).pack(side="left", padx=3)
         tk.Button(bar3, text="Diagnose highlight", command=lambda: self.start_pick("diag")).pack(side="left", padx=3)
+        bar4 = tk.Frame(root, padx=6, pady=2)
+        bar4.pack(fill="x")
+        tk.Label(bar4, text="BOX RUB:", font=("TkDefaultFont", 9, "bold")).pack(side="left")
+        tk.Button(bar4, text="1. Box the highlight", bg="#c0392b", fg="white", command=lambda: self.start_pick("box")).pack(side="left", padx=3)
+        tk.Button(bar4, text="2. Box clean paper (optional)", command=lambda: self.start_pick("paperbox")).pack(side="left", padx=3)
+        tk.Radiobutton(bar4, text="3. Rub inside the box", variable=self.mode, value="boxrub").pack(side="left", padx=3)
+        tk.Button(bar4, text="Reveal all in box", command=self.box_reveal_all).pack(side="left", padx=3)
+        tk.Checkbutton(bar4, text="Uneven lighting (photo)", variable=self.uneven).pack(side="left", padx=6)
 
         self.canvas = tk.Canvas(root, bg="#2b2b2b", highlightthickness=0, cursor="crosshair")
         self.canvas.pack(fill="both", expand=True)
@@ -610,6 +708,7 @@ class App:
             messagebox.showerror("Error", "Could not open that image.")
             return
         self.img, self.orig, self.history = img, img.copy(), []
+        self.bprep = self.bbox = self.pbox = None
         self.rub_orig = None
         self.path = path
         self.status.config(text=f"Opened {path}")
@@ -723,6 +822,10 @@ class App:
             view = enhance(view)
         self.tk_img = ImageTk.PhotoImage(Image.fromarray(cv2.cvtColor(view, cv2.COLOR_BGR2RGB)))
         self.canvas.create_image(self.ox + x0 * z, self.oy + y0 * z, image=self.tk_img, anchor="nw")
+        for rect, colour in ((self.bbox, "#ff4d4d"), (self.pbox, "#3ddc84")):
+            if rect:
+                self.canvas.create_rectangle(self.ox + rect[0] * z, self.oy + rect[1] * z, self.ox + rect[2] * z,
+                                             self.oy + rect[3] * z, outline=colour, dash=(5, 3), width=2)
         label = "ORIGINAL (release to return)" if self.show_orig else "edited"
         self.status.config(text=f"Zoom {z * 100:.0f}%  |  showing {label}")
 
@@ -763,6 +866,7 @@ class App:
     # ---------- editing ----------
     def push(self):
         self.rub_orig = None                    # any other edit ends the rubbing session
+        self.bprep = None
         self.history.append(("full", self.img.copy()))
         if len(self.history) > 12:
             self.history.pop(0)
@@ -774,6 +878,12 @@ class App:
         if entry[0] == "full":
             self.img = entry[1]
             self.rub_orig = None
+            self.bprep = None
+        elif entry[0] == "bpatch":
+            _, pid, y0, y1, x0, x1, ip, rp = entry
+            self.img[y0:y1, x0:x1] = ip
+            if self.bprep is not None and self.bprep["id"] == pid:
+                self.bprep["removed"] = rp
         else:
             _, sid, y0, y1, x0, x1, ip, rp = entry
             self.img[y0:y1, x0:x1] = ip
@@ -855,6 +965,98 @@ class App:
         self.status.config(text=f"Revealed: text signal {fit['bg'] - fit['lo']:.0f} levels over noise {fit['noise']:.1f}. "
                                 "Too harsh? Undo, lower Reveal strength, and click again.")
 
+    # ---------- box rub ----------
+    def box_preview(self, e):
+        self.canvas.delete("boxprev")
+        self.canvas.create_rectangle(self.ox + self.drag0[0] * self.zoom, self.oy + self.drag0[1] * self.zoom, e.x, e.y,
+                                     outline="#ff4d4d", dash=(4, 3), width=2, tags="boxprev")
+
+    def box_finish(self, e):
+        x, y = self.to_img(e.x, e.y)
+        a, self.drag0 = self.drag0, None
+        self.canvas.delete("boxprev")
+        rect = (min(a[0], x), min(a[1], y), max(a[0], x), max(a[1], y))
+        if rect[2] - rect[0] < 20 or rect[3] - rect[1] < 12:
+            self.status.config(text="That box is too small. Drag a bigger rectangle.")
+            return
+        if self.mode.get() == "paperbox":
+            self.pbox = rect
+        else:
+            self.bbox = rect
+        if self.bbox is None:
+            self.status.config(text="Paper box saved. Now press '1. Box the highlight' and draw the highlight box.")
+            self.redraw()
+            return
+        self.bprep, msg = prepare_box(self.img, self.bbox, self.pbox, self.tol.get(), self.uneven.get())
+        self.mode.set("boxrub" if self.bprep else "box")
+        self.status.config(text=msg)
+        self.redraw()
+
+    def box_begin(self, e):
+        p = self.bprep
+        if p is None:
+            self.status.config(text="First press '1. Box the highlight' and draw a box around it.")
+            return
+        x0, y0, x1, y1 = p["box"]
+        self.b_img0 = self.img[y0:y1, x0:x1].copy()
+        self.b_rem0 = p["removed"].copy()
+        self.b_acc = np.zeros(p["removed"].shape, np.float32)
+        self.b_last = self.to_img(e.x, e.y)
+        self.box_stamp(*self.b_last)
+        self.redraw()
+
+    def box_stamp(self, cx, cy):
+        p = self.bprep
+        x0, y0, _, _ = p["box"]
+        h, w = p["orig"].shape[:2]
+        cx, cy = cx - x0, cy - y0
+        r = max(self.brush.get() // 2, 1)
+        a0, a1, b0, b1 = max(cx - r, 0), min(cx + r + 1, w), max(cy - r, 0), min(cy + r + 1, h)
+        if a0 >= a1 or b0 >= b1:
+            return
+        yy, xx = np.ogrid[b0:b1, a0:a1]
+        d = np.sqrt((xx - cx) ** 2 + (yy - cy) ** 2) / r
+        hard = 1 - 0.9 * self.soft.get() / 100
+        acc = self.b_acc[b0:b1, a0:a1]
+        np.maximum(acc, np.clip((1 - d) / (1 - hard + 1e-6), 0, 1).astype(np.float32), out=acc)
+        R = np.minimum(self.b_rem0[b0:b1, a0:a1] + acc * self.strength.get() / 100, 1.0)
+        p["removed"][b0:b1, a0:a1] = R
+        k = (R * p["M"][b0:b1, a0:a1])[..., None]                     # only highlight pixels carry weight
+        self.img[y0 + b0:y0 + b1, x0 + a0:x0 + a1] = (p["orig"][b0:b1, a0:a1] * (1 - k) + p["target"][b0:b1, a0:a1] * k).astype(np.uint8)
+
+    def box_move(self, e):
+        x, y = self.to_img(e.x, e.y)
+        lx, ly = self.b_last
+        n = max(int(math.hypot(x - lx, y - ly) / max(self.brush.get() * 0.2, 1)), 1)
+        for i in range(1, n + 1):
+            self.box_stamp(int(lx + (x - lx) * i / n), int(ly + (y - ly) * i / n))
+        self.b_last = (x, y)
+        if time.time() - self._t > 0.03:
+            self._t = time.time()
+            self.redraw()
+
+    def box_stroke_end(self):
+        x0, y0, x1, y1 = self.bprep["box"]
+        self.history.append(("bpatch", self.bprep["id"], y0, y1, x0, x1, self.b_img0, self.b_rem0))
+        if len(self.history) > 12:
+            self.history.pop(0)
+        self.b_acc = self.b_rem0 = self.b_img0 = None
+        self.redraw()
+        self.status.config(text="Pass done. Rub the same spot again for another layer. Only the highlight inside the box changes.")
+
+    def box_reveal_all(self):
+        p = self.bprep
+        if p is None:
+            self.status.config(text="First press '1. Box the highlight' and draw a box around it.")
+            return
+        x0, y0, x1, y1 = p["box"]
+        self.history.append(("bpatch", p["id"], y0, y1, x0, x1, self.img[y0:y1, x0:x1].copy(), p["removed"].copy()))
+        p["removed"][:] = 1.0
+        k = p["M"][..., None]
+        self.img[y0:y1, x0:x1] = (p["orig"] * (1 - k) + p["target"] * k).astype(np.uint8)
+        self.redraw()
+        self.status.config(text="Revealed everything inside the box. Undo takes it back.")
+
     # ---------- rub to reveal ----------
     def start_pick(self, which):
         if self.img is None:
@@ -864,7 +1066,9 @@ class App:
                                  "pick_paper": "Click clean background next to the highlight (skip this if the page is white).",
                                  "autorev": "Click anywhere on the highlight. The app works out the brush type and reverses it.",
                                  "reveal": "Click a plain part of the highlight. The app finds the text/background line and stretches it.",
-                                 "diag": "Click a plain part of the highlight to measure how much text signal it holds."}[which])
+                                 "diag": "Click a plain part of the highlight to measure how much text signal it holds.",
+                                 "box": "Drag a box around the highlight. Everything outside the box stays exactly as it is.",
+                                 "paperbox": "Drag a box over clean paper next to the highlight. That shows the app what the result should look like."}[which])
 
     def pick(self, e, which):
         x, y = self.to_img(e.x, e.y)
@@ -946,6 +1150,12 @@ class App:
         if m in ("reveal", "diag"):
             self.reveal(e, m == "diag")
             return
+        if m in ("box", "paperbox"):
+            self.drag0 = self.to_img(e.x, e.y)
+            return
+        if m == "boxrub":
+            self.box_begin(e)
+            return
         if m in ("pick_hl", "pick_paper"):
             self.pick(e, "hl" if m == "pick_hl" else "paper")
             return
@@ -969,6 +1179,12 @@ class App:
             self.last = (e.x, e.y)
 
     def on_drag(self, e):
+        if self.drag0 is not None:
+            self.box_preview(e)
+            return
+        if self.b_acc is not None:
+            self.box_move(e)
+            return
         if self.rub_base is not None:
             self.rub_move(e)
             return
@@ -981,6 +1197,12 @@ class App:
         self.last = (e.x, e.y)
 
     def on_up(self, e):
+        if self.drag0 is not None:
+            self.box_finish(e)
+            return
+        if self.b_acc is not None:
+            self.box_stroke_end()
+            return
         if self.rub_base is not None:
             self.rub_end()
             return
