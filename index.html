@@ -143,7 +143,7 @@ function loadFile(f){
   if(dirty&&!confirm('Discard your current edits and open this image?'))return;
   const im=new Image();
   im.onload=()=>{
-    const s=Math.min(1,2400/Math.max(im.naturalWidth,im.naturalHeight));
+    const s=Math.min(1,6000/Math.max(im.naturalWidth,im.naturalHeight));
     W=Math.round(im.naturalWidth*s);H=Math.round(im.naturalHeight*s);oc.width=wc.width=W;oc.height=wc.height=H;
     const c=oc.getContext('2d');c.drawImage(im,0,0,W,H);cur=c.getImageData(0,0,W,H);
     origData=new ImageData(new Uint8ClampedArray(cur.data),W,H);wc.getContext('2d').putImageData(cur,0,0);
@@ -630,5 +630,6 @@ addEventListener('keyup',e=>{if(e.key==='c'&&showOrig){showOrig=false;render()}}
 if('serviceWorker' in navigator)addEventListener('load',()=>navigator.serviceWorker.register('sw.js').catch(()=>{}));
 ui();
 </script>
+<script src="deep.js"></script>
 </body>
 </html>
