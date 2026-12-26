@@ -59,8 +59,8 @@ function find(text) {
   // IDs that follow a label
   for (const m of text.matchAll(/\b(?:transaction id|trans(?:action)? ?id|txn ?id|tid|ref(?:erence)?(?: no)?|id)\b\s*[:#.]?\s*([A-Z0-9]*\d[A-Z0-9]*)/gi))
     if (m[1].length >= 8) found.push(['Transaction ID', m[1].toUpperCase()]);
-  for (const m of text.matchAll(/\b(?:UGX|USH|SHS)\.? ?(\d[\d,]*)/gi))
-    found.push(['Amount (UGX)', m[1].replace(/,/g, '')]);
+  for (const m of text.matchAll(/\b(?:UGX|USH|SHS|KSH|KES)\.? ?(\d[\d,]*)/gi))
+    found.push(['Amount', m[1].replace(/,/g, '')]);
   for (const m of text.matchAll(/[\w.+-]+@[\w-]+\.[\w.]+/g))
     found.push(['Email', m[0].toLowerCase()]);
   const add = (type, re, fix = x => x) => {
@@ -72,8 +72,10 @@ function find(text) {
   add('Date', /\b(\d{1,2}[\/-]\d{1,2}[\/-]\d{2,4}|\d{4}-\d{2}-\d{2})\b/g);
   add('Bet ID', /\b(?:bet ?slip|bet|ticket|coupon)[ \t]*(?:id|no\.?|number|#)[ \t]*[:#.]?[ \t]*((?=[A-Z-]*\d)[A-Z0-9-]{6,24})/gi, x => x.toUpperCase());
   add('Booking code', /\bbooking[ \t]*code[ \t]*[:#.]?[ \t]*([A-Z0-9]{5,12})\b/gi, x => x.toUpperCase());
-  add('Stake', /\bstake[ \t]*[:\-]?[ \t]*(?:UGX|USH|SHS)?\.?[ \t]*(\d[\d,]*(?:\.\d+)?)/gi, x => x.replace(/,/g, ''));
-  add('Payout', /\b(?:payout|possible win(?:nings)?|potential win(?:nings)?|total win(?:nings)?)[ \t]*[:\-]?[ \t]*(?:UGX|USH|SHS)?\.?[ \t]*(\d[\d,]*(?:\.\d+)?)/gi, x => x.replace(/,/g, ''));
+  add('Stake', /\bstake[ \t]*[:\-]?[ \t]*(?:UGX|USH|SHS|KSH|KES)?\.?[ \t]*(\d[\d,]*(?:\.\d+)?)/gi, x => x.replace(/,/g, ''));
+  add('Payout', /\b(?:payout|possible win(?:nings)?|potential win(?:nings)?|total win(?:nings)?)[ \t]*[:\-]?[ \t]*(?:UGX|USH|SHS|KSH|KES)?\.?[ \t]*(\d[\d,]*(?:\.\d+)?)/gi, x => x.replace(/,/g, ''));
+  add('Bet ID', /\bID[ \t]*:[ \t]*#[ \t]*(\d{8,14})\b/gi);
+  add('Betting site', /\b((?:[a-z]{2}\.)?betpawa\.[a-z.]{2,6})\b/gi, x => x.toLowerCase());
   const bets = found.filter(c => c[0] === 'Bet ID').map(c => c[1]);
   return found.filter(c => !(c[0] === 'Transaction ID' && bets.includes(c[1])));
 }
@@ -119,7 +121,7 @@ function links() {
   const map = {};
   for (const f of folders)
     for (const [key, c] of Object.entries(f.clues))
-      if (!/^(Amount|Date|Stake|Payout)/.test(c.type)) (map[key] ||= { type: c.type, value: c.value, in: [] }).in.push(f.name);
+      if (!/^(Amount|Date|Stake|Payout|Betting site)/.test(c.type)) (map[key] ||= { type: c.type, value: c.value, in: [] }).in.push(f.name);
   return Object.values(map).filter(l => l.in.length > 1).sort((a, b) => b.in.length - a.in.length);
 }
 
