@@ -142,6 +142,18 @@ $('fit').onclick=fit;
 function loadFile(f){
   if(!f)return;if(!f.type.startsWith('image/')){toast('That is not an image file.');return}
   if(dirty&&!confirm('Discard your current edits and open this image?'))return;
+  f.arrayBuffer().then(buf=>{
+  const b=new Uint8Array(buf), v=new DataView(buf);
+  if(v.byteLength<8||v.getUint32(0)!==0x89504E47)return;   // PNG only
+  for(let p=8;p+12<=b.length;){
+    const len=v.getUint32(p), type=String.fromCharCode(...b.subarray(p+4,p+8));
+    p+=12+len;
+    if(type==='IEND'){
+      if(b.length-p>100)alert((b.length-p)+' bytes of leftover data. Keep this file: part of the original may be recoverable.');
+      return;
+    }
+  }
+});
   const im=new Image();
   im.onload=()=>{
     const s=Math.min(1,6000/Math.max(im.naturalWidth,im.naturalHeight));

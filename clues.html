@@ -3,32 +3,53 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Clue matcher</title>
+<title>Clue linker</title>
 <style>
-:root{color-scheme:light dark}
-body{font:15px/1.4 system-ui,sans-serif;margin:0 auto;max-width:720px;padding:16px}
-button,input{font:inherit;padding:8px 0;margin-right:8px}
-button{padding:8px 14px}
-.c{border:1px solid #8886;border-radius:8px;padding:8px 10px;margin:8px 0;overflow-wrap:anywhere}
-.hit{border:2px solid #e8590c}
-pre{white-space:pre-wrap;font-size:12px}
-small{opacity:.7}
+:root{color-scheme:light dark;--bg:#f4f5f8;--card:#fff;--fg:#17181c;--mut:#666b76;--line:#dfe2e8;--acc:#2563eb;--hot:#d9480f}
+@media(prefers-color-scheme:dark){:root{--bg:#141518;--card:#1f2126;--fg:#f1f2f4;--mut:#9a9fab;--line:#33363e;--acc:#4c8dff;--hot:#ff8a4c}}
+*{box-sizing:border-box}
+body{margin:0 auto;max-width:720px;padding:16px;background:var(--bg);color:var(--fg);font:15px/1.45 system-ui,sans-serif}
+header{display:flex;justify-content:space-between;align-items:center}
+h1{font-size:22px;margin:4px 0}h2{font-size:13px;text-transform:uppercase;letter-spacing:.06em;color:var(--mut);margin:22px 0 8px}
+a{color:var(--acc)}
+.panel,.c{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:12px;margin-bottom:8px}
+.row{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:8px}
+select,input[type=text]{flex:1;min-width:0;min-height:44px;padding:0 10px;border:1px solid var(--line);border-radius:10px;background:var(--bg);color:var(--fg);font:inherit}
+button,.btn{min-height:44px;padding:0 14px;border:1px solid var(--line);border-radius:10px;background:var(--bg);color:var(--fg);font:inherit;cursor:pointer;display:inline-flex;align-items:center;justify-content:center}
+.main{background:var(--acc);border-color:var(--acc);color:#fff;width:100%;font-weight:600}
+.c{display:flex;gap:10px;align-items:center;overflow-wrap:anywhere}.c>div{flex:1;min-width:0}
+.c b{display:block;font-size:17px}small,#status{color:var(--mut)}
+.hot{border-left:5px solid var(--hot)}
 </style>
 </head>
 <body>
-<h2>Clue matcher</h2>
-<p>Choose screenshots. Clues seen in more than one are listed first. Check every result against the picture, because text reading makes mistakes.</p>
-<input id="files" type="file" accept="image/*" multiple>
-<button id="csv" disabled>Save report</button>
-<p id="status"></p>
+<header><h1>Clue linker</h1><a href="index.html">Editor</a></header>
+<div class="panel">
+  <div class="row"><select id="pick"></select><button id="new">New folder</button><button id="del">Delete</button></div>
+  <label class="btn main" for="files">Add screenshots</label>
+  <input id="files" type="file" accept="image/*" multiple hidden>
+  <p id="status">Text is saved on this device. Pictures are not, so keep your originals.</p>
+</div>
+<div class="row"><input id="search" type="text" placeholder="Search all folders"></div><div id="found"></div>
+<h2>Bet slips that disagree</h2><div id="bad"></div>
+<h2>Links between folders</h2><div id="links"></div>
+<h2>Nearly the same (check the pictures)</h2><div id="near"></div>
+<h2>Clues in this folder</h2>
+<div class="row"><input id="manual" type="text" placeholder="Type a number or ID you can see"><button id="add">Add</button></div>
 <div id="out"></div>
-<h3>Text read from each file</h3>
-<div id="texts"></div>
+<div class="row"><button id="csv">Save report</button></div>
 <script src="https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js"></script>
 <script>
 const $ = id => document.getElementById(id);
-const clues = new Map(), seen = new Set();
-let worker;
+const KEY = 'clue-folders';
+let folders = [], at = 0, worker, busy = false;
+try { folders = JSON.parse(localStorage.getItem(KEY)) || []; } catch (e) {}
+if (!folders.length) folders = [{ name: 'Folder 1', clues: {}, seen: [] }];
+
+function save() {
+  try { localStorage.setItem(KEY, JSON.stringify(folders)); }
+  catch (e) { $('status').textContent = 'Could not save on this device. Save a report now.'; }
+}
 
 function find(text) {
   const found = [];
@@ -42,67 +63,205 @@ function find(text) {
     found.push(['Amount (UGX)', m[1].replace(/,/g, '')]);
   for (const m of text.matchAll(/[\w.+-]+@[\w-]+\.[\w.]+/g))
     found.push(['Email', m[0].toLowerCase()]);
-  return found;
+  const add = (type, re, fix = x => x) => {
+    for (const m of text.matchAll(re)) found.push([type, fix(m[1] ?? m[0])]);
+  };
+  add('Till / merchant code', /\b(?:till|merchant(?: code| id)?|agent(?: code| id)?)\s*(?:no\.?|number)?\s*[:#.]?\s*(\d{5,9})\b/gi);
+  add('Link', /\b(?:https?:\/\/|www\.|wa\.me\/|t\.me\/)[^\s|]+/gi, x => x.replace(/[.,)]+$/, ''));
+  add('Username', /(?<![\w.@])@([a-z][\w.]{3,30})\b/gi, x => '@' + x.toLowerCase());
+  add('Date', /\b(\d{1,2}[\/-]\d{1,2}[\/-]\d{2,4}|\d{4}-\d{2}-\d{2})\b/g);
+  add('Bet ID', /\b(?:bet ?slip|bet|ticket|coupon)[ \t]*(?:id|no\.?|number|#)[ \t]*[:#.]?[ \t]*((?=[A-Z-]*\d)[A-Z0-9-]{6,24})/gi, x => x.toUpperCase());
+  add('Booking code', /\bbooking[ \t]*code[ \t]*[:#.]?[ \t]*([A-Z0-9]{5,12})\b/gi, x => x.toUpperCase());
+  add('Stake', /\bstake[ \t]*[:\-]?[ \t]*(?:UGX|USH|SHS)?\.?[ \t]*(\d[\d,]*(?:\.\d+)?)/gi, x => x.replace(/,/g, ''));
+  add('Payout', /\b(?:payout|possible win(?:nings)?|potential win(?:nings)?|total win(?:nings)?)[ \t]*[:\-]?[ \t]*(?:UGX|USH|SHS)?\.?[ \t]*(\d[\d,]*(?:\.\d+)?)/gi, x => x.replace(/,/g, ''));
+  const bets = found.filter(c => c[0] === 'Bet ID').map(c => c[1]);
+  return found.filter(c => !(c[0] === 'Transaction ID' && bets.includes(c[1])));
 }
 
-function el(tag, text, cls) {
-  const e = document.createElement(tag);
-  e.textContent = text; if (cls) e.className = cls;
-  return e;
+// Anything that differs even slightly from its surroundings becomes black on white
+function boost(g, w, h, r = 15, min = 3) {
+  const W = w + 1, sum = new Float64Array(W * (h + 1)), out = new Uint8ClampedArray(w * h);
+  for (let y = 0; y < h; y++) {
+    let row = 0;
+    for (let x = 0; x < w; x++) {
+      row += g[y * w + x];
+      sum[(y + 1) * W + x + 1] = sum[y * W + x + 1] + row;
+    }
+  }
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+    const a = Math.max(x - r, 0), b = Math.min(x + r + 1, w), c = Math.max(y - r, 0), d = Math.min(y + r + 1, h);
+    const mean = (sum[d * W + b] - sum[c * W + b] - sum[d * W + a] + sum[c * W + a]) / ((b - a) * (d - c));
+    out[y * w + x] = Math.abs(g[y * w + x] - mean) > min ? 0 : 255;
+  }
+  return out;
 }
 
-const sorted = () => [...clues.values()].sort((a, b) => b.files.size - a.files.size);
+async function boosted(file) {
+  const img = await createImageBitmap(file), c = document.createElement('canvas');
+  const w = c.width = img.width, h = c.height = img.height, x = c.getContext('2d');
+  x.drawImage(img, 0, 0);
+  const data = x.getImageData(0, 0, w, h), d = data.data, g = new Uint8ClampedArray(w * h);
+  for (let i = 0; i < g.length; i++) g[i] = (d[i * 4] + d[i * 4 + 1] + d[i * 4 + 2]) / 3;
+  const b = boost(g, w, h);
+  for (let i = 0; i < b.length; i++) d.fill(b[i], i * 4, i * 4 + 3);
+  x.putImageData(data, 0, 0);
+  return c;
+}
+
+
+function addClue(folder, type, value, file) {
+  const c = folder.clues[type + '|' + value] ||= { type, value, files: [] };
+  if (!c.files.includes(file)) c.files.push(file);
+}
+
+// The same clue in two or more folders (amounts are too common to count)
+function links() {
+  const map = {};
+  for (const f of folders)
+    for (const [key, c] of Object.entries(f.clues))
+      if (!/^(Amount|Date|Stake|Payout)/.test(c.type)) (map[key] ||= { type: c.type, value: c.value, in: [] }).in.push(f.name);
+  return Object.values(map).filter(l => l.in.length > 1).sort((a, b) => b.in.length - a.in.length);
+}
+
+// Same type and length, one digit apart: often a misread
+function nearly() {
+  const all = new Map();
+  for (const f of folders)
+    for (const c of Object.values(f.clues))
+      if (/^(Phone|Transaction|Till|Bet|Booking)/.test(c.type)) all.set(c.type + '|' + c.value, c);
+  const list = [...all.values()], out = [];
+  for (let i = 0; i < list.length; i++)
+    for (let j = i + 1; j < list.length; j++) {
+      const a = list[i], b = list[j];
+      if (a.type === b.type && a.value.length === b.value.length &&
+          [...a.value].filter((ch, k) => ch !== b.value[k]).length === 1) out.push([a, b]);
+    }
+  return out;
+}
+
+// One bet ID shown with different stakes or payouts in different pictures
+function mismatches() {
+  const ids = {};
+  for (const f of folders) {
+    const all = Object.values(f.clues);
+    for (const bet of all.filter(c => c.type === 'Bet ID'))
+      for (const file of bet.files)
+        for (const c of all)
+          if (/^(Stake|Payout)$/.test(c.type) && c.files.includes(file))
+            ((ids[bet.value] ||= {})[c.type] ||= new Set()).add(c.value);
+  }
+  return Object.entries(ids).flatMap(([id, kinds]) => Object.entries(kinds)
+    .filter(([, values]) => values.size > 1)
+    .map(([kind, values]) => ({ id, text: kind + ' shows as ' + [...values].join(' and ') })));
+}
+
+function card(title, detail, hot, onRemove) {
+  const d = document.createElement('div'), t = document.createElement('div');
+  d.className = 'c' + (hot ? ' hot' : '');
+  const b = document.createElement('b'), s = document.createElement('small');
+  b.textContent = title; s.textContent = detail; t.append(b, s); d.append(t);
+  if (onRemove) {
+    const x = document.createElement('button');
+    x.textContent = 'Remove'; x.onclick = onRemove; d.append(x);
+  }
+  return d;
+}
+
+function empty(id, items, text) {
+  if (items.length) $(id).replaceChildren(...items);
+  else { const p = document.createElement('small'); p.textContent = text; $(id).replaceChildren(p); }
+}
 
 function show() {
-  $('out').replaceChildren(...sorted().map(c => {
-    const d = el('div', '', 'c' + (c.files.size > 1 ? ' hit' : ''));
-    d.append(el('b', c.type + ': ' + c.value), el('br', ''),
-      el('small', c.files.size + ' file(s): ' + [...c.files].join(', ')));
-    return d;
-  }));
-  $('csv').disabled = !clues.size;
+  $('pick').replaceChildren(...folders.map((f, i) => new Option(f.name, i, false, i === at)));
+  const L = links(), f = folders[at];
+  const linked = new Set(L.map(l => l.type + '|' + l.value));
+  empty('links', L.map(l => card(l.value, l.type + ' in: ' + l.in.join(', '), true)), 'No links yet.');
+  empty('bad', mismatches().map(m => card(m.id, m.text, true)), 'None found.');
+  empty('near', nearly().map(([a, b]) => card(a.value + '  /  ' + b.value, a.type)), 'None.');
+  search();
+  empty('out', Object.entries(f.clues).map(([key, c]) =>
+    card(c.value, c.type + ' from ' + c.files.join(', '), linked.has(key),
+      () => { delete f.clues[key]; save(); show(); })), 'No clues yet.');
 }
 
-$('files').onchange = async e => {
-  const list = [...e.target.files];
-  e.target.disabled = true;
+function search() {
+  const q = $('search').value.trim().toLowerCase();
+  if (!q) { $('found').replaceChildren(); return; }
+  const hits = folders.flatMap(f => Object.values(f.clues)
+    .filter(c => c.value.toLowerCase().includes(q))
+    .map(c => card(c.value, c.type + ' in ' + f.name + ': ' + c.files.join(', '))));
+  empty('found', hits, 'Nothing matches.');
+}
+$('search').oninput = search;
+
+function lock(on) {
+  busy = on;
+  for (const id of ['pick', 'new', 'del', 'files']) $(id).disabled = on;
+}
+
+$('pick').onchange = () => { at = +$('pick').value; show(); };
+$('new').onclick = () => {
+  const name = (prompt('Folder name') || '').trim();
+  if (!name) return;
+  if (folders.some(f => f.name === name)) { $('status').textContent = 'That name is already used.'; return; }
+  at = folders.push({ name, clues: {}, seen: [] }) - 1; save(); show();
+};
+$('del').onclick = () => {
+  if (!confirm('Delete "' + folders[at].name + '" and its clues?')) return;
+  folders.splice(at, 1); at = 0;
+  if (!folders.length) folders = [{ name: 'Folder 1', clues: {}, seen: [] }];
+  save(); show();
+};
+$('add').onclick = () => {
+  const text = $('manual').value.trim();
+  if (!text) return;
+  const hit = find(text)[0] || ['Typed', text.toUpperCase()];
+  addClue(folders[at], hit[0], hit[1], 'typed by you'); $('manual').value = ''; save(); show();
+};
+
+$('files').onchange = async () => {
+  const list = [...$('files').files], f = folders[at];
+  if (busy || !list.length) return;
+  lock(true);
+  let failed = 0;
   try {
-    $('status').textContent = 'Starting text reader (needs internet the first time)...';
+    $('status').textContent = 'Starting the text reader...';
     worker = worker || await Tesseract.createWorker('eng');
     for (let i = 0; i < list.length; i++) {
-      const f = list[i];
-      $('status').textContent = `Reading ${i + 1} of ${list.length}: ${f.name}`;
-      const hash = [...new Uint8Array(await crypto.subtle.digest('SHA-256', await f.arrayBuffer()))]
-        .map(b => b.toString(16).padStart(2, '0')).join('');
-      if (seen.has(hash)) continue;          // same file chosen twice
-      const { data: { text } } = await worker.recognize(f);
-      seen.add(hash);
-      const label = `${f.name} [${hash.slice(0, 8)}]`;
-      for (const [type, value] of find(text)) {
-        const key = type + value;
-        if (!clues.has(key)) clues.set(key, { type, value, files: new Set() });
-        clues.get(key).files.add(label);
-      }
-      const d = el('details', '', 'c');
-      d.append(el('summary', label), el('pre', 'SHA-256: ' + hash + '\n\n' + text));
-      $('texts').append(d);
-      show();
+      const file = list[i];
+      $('status').textContent = `Reading ${i + 1} of ${list.length}: ${file.name}`;
+      try {
+        const hash = [...new Uint8Array(await crypto.subtle.digest('SHA-256', await file.arrayBuffer()))]
+          .map(b => b.toString(16).padStart(2, '0')).join('');
+        if (f.seen.includes(hash)) continue;
+        const a = (await worker.recognize(file)).data.text;
+        const b = (await worker.recognize(await boosted(file))).data.text;
+        const normal = new Set(find(a).map(c => c.join('|')));
+        for (const key of new Set([...normal, ...find(b).map(c => c.join('|'))])) {
+          const [type, value] = key.split('|');
+          addClue(f, type, value, `${file.name} [${hash.slice(0, 8)}]` + (normal.has(key) ? '' : ' (check this one)'));
+        }
+        f.seen.push(hash); save(); show();
+      } catch (e) { failed++; }
     }
-    $('status').textContent = `Done. ${seen.size} file(s), ${clues.size} clue(s).`;
-  } catch (err) {
-    $('status').textContent = 'Stopped: ' + (err.message || err);
+    $('status').textContent = 'Done.' + (failed ? ` ${failed} picture(s) could not be read.` : ' Check each clue against its picture.');
+  } catch (e) {
+    $('status').textContent = 'The text reader did not start. Check your internet and try again.';
   }
-  e.target.disabled = false; e.target.value = '';
+  lock(false); $('files').value = '';
 };
 
 $('csv').onclick = () => {
   const q = s => '"' + String(s).replace(/^([=+\-@])/, "'$1").replace(/"/g, '""') + '"';
-  const rows = [['Type', 'Value', 'File count', 'Files']]
-    .concat(sorted().map(c => [c.type, '\t' + c.value, c.files.size, [...c.files].join('; ')]));
+  const rows = [['Folder', 'Type', 'Value', 'Files']];
+  for (const f of folders)
+    for (const c of Object.values(f.clues)) rows.push([f.name, c.type, '\t' + c.value, c.files.join('; ')]);
   const a = document.createElement('a');
   a.href = URL.createObjectURL(new Blob([rows.map(r => r.map(q).join(',')).join('\n')], { type: 'text/csv' }));
   a.download = 'clues.csv'; a.click();
 };
+show();
 </script>
 </body>
 </html>
