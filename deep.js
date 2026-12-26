@@ -96,3 +96,7 @@
   const down = cv.onpointerdown;
   cv.onpointerdown = e => { if (mode === 'brb' && !bprep) setMode('box'); down(e); };
 })();
+
+git add .
+git commit -m "Add Clues button"
+git push

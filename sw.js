@@ -1,6 +1,6 @@
 // Network-first so updates arrive; falls back to cache when offline.
 const CACHE = 'dehighlight-v1';
-const FILES = ['./', 'index.html', 'deep.js', 'manifest.json', 'icon-192.png', 'icon-512.png'];
+const FILES = ['./', 'index.html', 'deep.js', 'clues.html', 'manifest.json', 'icon-192.png', 'icon-512.png'];
 self.addEventListener('install', e => {
   e.waitUntil(caches.open(CACHE).then(c => c.addAll(FILES)));
   self.skipWaiting();

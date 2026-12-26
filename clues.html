@@ -1,0 +1,108 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Clue matcher</title>
+<style>
+:root{color-scheme:light dark}
+body{font:15px/1.4 system-ui,sans-serif;margin:0 auto;max-width:720px;padding:16px}
+button,input{font:inherit;padding:8px 0;margin-right:8px}
+button{padding:8px 14px}
+.c{border:1px solid #8886;border-radius:8px;padding:8px 10px;margin:8px 0;overflow-wrap:anywhere}
+.hit{border:2px solid #e8590c}
+pre{white-space:pre-wrap;font-size:12px}
+small{opacity:.7}
+</style>
+</head>
+<body>
+<h2>Clue matcher</h2>
+<p>Choose screenshots. Clues seen in more than one are listed first. Check every result against the picture, because text reading makes mistakes.</p>
+<input id="files" type="file" accept="image/*" multiple>
+<button id="csv" disabled>Save report</button>
+<p id="status"></p>
+<div id="out"></div>
+<h3>Text read from each file</h3>
+<div id="texts"></div>
+<script src="https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js"></script>
+<script>
+const $ = id => document.getElementById(id);
+const clues = new Map(), seen = new Set();
+let worker;
+
+function find(text) {
+  const found = [];
+  // Uganda-style mobile numbers: 07..., 2567..., +2567...
+  for (const m of text.matchAll(/(?<!\d)(?:\+?256|0)[ -]?7(?:[ -]?\d){8}(?!\d)/g))
+    found.push(['Phone', m[0].replace(/\D/g, '').replace(/^256/, '0')]);
+  // IDs that follow a label
+  for (const m of text.matchAll(/\b(?:transaction id|trans(?:action)? ?id|txn ?id|tid|ref(?:erence)?(?: no)?|id)\b\s*[:#.]?\s*([A-Z0-9]*\d[A-Z0-9]*)/gi))
+    if (m[1].length >= 8) found.push(['Transaction ID', m[1].toUpperCase()]);
+  for (const m of text.matchAll(/\b(?:UGX|USH|SHS)\.? ?(\d[\d,]*)/gi))
+    found.push(['Amount (UGX)', m[1].replace(/,/g, '')]);
+  for (const m of text.matchAll(/[\w.+-]+@[\w-]+\.[\w.]+/g))
+    found.push(['Email', m[0].toLowerCase()]);
+  return found;
+}
+
+function el(tag, text, cls) {
+  const e = document.createElement(tag);
+  e.textContent = text; if (cls) e.className = cls;
+  return e;
+}
+
+const sorted = () => [...clues.values()].sort((a, b) => b.files.size - a.files.size);
+
+function show() {
+  $('out').replaceChildren(...sorted().map(c => {
+    const d = el('div', '', 'c' + (c.files.size > 1 ? ' hit' : ''));
+    d.append(el('b', c.type + ': ' + c.value), el('br', ''),
+      el('small', c.files.size + ' file(s): ' + [...c.files].join(', ')));
+    return d;
+  }));
+  $('csv').disabled = !clues.size;
+}
+
+$('files').onchange = async e => {
+  const list = [...e.target.files];
+  e.target.disabled = true;
+  try {
+    $('status').textContent = 'Starting text reader (needs internet the first time)...';
+    worker = worker || await Tesseract.createWorker('eng');
+    for (let i = 0; i < list.length; i++) {
+      const f = list[i];
+      $('status').textContent = `Reading ${i + 1} of ${list.length}: ${f.name}`;
+      const hash = [...new Uint8Array(await crypto.subtle.digest('SHA-256', await f.arrayBuffer()))]
+        .map(b => b.toString(16).padStart(2, '0')).join('');
+      if (seen.has(hash)) continue;          // same file chosen twice
+      const { data: { text } } = await worker.recognize(f);
+      seen.add(hash);
+      const label = `${f.name} [${hash.slice(0, 8)}]`;
+      for (const [type, value] of find(text)) {
+        const key = type + value;
+        if (!clues.has(key)) clues.set(key, { type, value, files: new Set() });
+        clues.get(key).files.add(label);
+      }
+      const d = el('details', '', 'c');
+      d.append(el('summary', label), el('pre', 'SHA-256: ' + hash + '\n\n' + text));
+      $('texts').append(d);
+      show();
+    }
+    $('status').textContent = `Done. ${seen.size} file(s), ${clues.size} clue(s).`;
+  } catch (err) {
+    $('status').textContent = 'Stopped: ' + (err.message || err);
+  }
+  e.target.disabled = false; e.target.value = '';
+};
+
+$('csv').onclick = () => {
+  const q = s => '"' + String(s).replace(/^([=+\-@])/, "'$1").replace(/"/g, '""') + '"';
+  const rows = [['Type', 'Value', 'File count', 'Files']]
+    .concat(sorted().map(c => [c.type, '\t' + c.value, c.files.size, [...c.files].join('; ')]));
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([rows.map(r => r.map(q).join(',')).join('\n')], { type: 'text/csv' }));
+  a.download = 'clues.csv'; a.click();
+};
+</script>
+</body>
+</html>
